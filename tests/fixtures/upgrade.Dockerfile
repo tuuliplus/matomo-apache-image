@@ -1,5 +1,5 @@
-# Accept the exact image under test instead of hard-coding a release or architecture.
-ARG IMAGE
+# Default to the documented test image; the harness passes the image under test explicitly.
+ARG IMAGE=matomo-apache-image:test
 # Derive from that image so the upgrade test changes only the shipped default configuration.
 FROM ${IMAGE}
 # Add a new section/key/value to image-owned defaults; the leading newline separates sections.

@@ -7,30 +7,17 @@ platform="linux/$("$runtime" image inspect "$image" --format '{{.Architecture}}'
 root="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
 temporary="$(mktemp -d)"
 name="matomo-image-test-$(date +%s)-$$"
-database="$name-db"
-network="$name-net"
-volume="$name-state"
 upgrade="$name:upgrade"
-password="$(openssl rand -hex 16)"
-
-cleanup() {
-    status=$?
-    trap - EXIT
-    if [ "$status" -ne 0 ]; then
-        "$runtime" logs "$name" >&2 || true
-        "$runtime" logs "$database" >&2 || true
-    fi
-    "$runtime" rm -fv "$name" "$database" >/dev/null 2>&1 || true
-    "$runtime" network rm "$network" >/dev/null 2>&1 || true
-    "$runtime" volume rm "$volume" >/dev/null 2>&1 || true
-    "$runtime" image rm "$upgrade" >/dev/null 2>&1 || true
-    rm -rf "$temporary"
-    exit "$status"
-}
-trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
+database_password="$(openssl rand -hex 16)"
+root_password="$(openssl rand -hex 16)"
+archive_schedule="17 4 * * 2"
 
 mkdir -p "$temporary/config" "$temporary/plugins" "$temporary/apache-conf"
+sed \
+    -e "s/^MATOMO_DB_PASSWORD=.*/MATOMO_DB_PASSWORD=$database_password/" \
+    -e "s/^MARIADB_ROOT_PASSWORD=.*/MARIADB_ROOT_PASSWORD=$root_password/" \
+    -e "s/^MATOMO_ARCHIVE_SCHEDULE=.*/MATOMO_ARCHIVE_SCHEDULE=$archive_schedule/" \
+    "$root/.env.example" > "$temporary/.env"
 cp "$root/tests/fixtures/common.config.ini.php" "$temporary/config/common.config.ini.php"
 cp -R "$root/tests/fixtures/ImageTest" "$temporary/plugins/"
 # Host plugin access files must not override the image's included upstream policy.
@@ -38,31 +25,120 @@ printf 'Require all granted\n' > "$temporary/plugins/ImageTest/.htaccess"
 mkdir "$temporary/plugins/ImageTest/.private"
 cp "$root/tests/fixtures/ImageTest/asset.js" "$temporary/plugins/ImageTest/.private/asset.js"
 
-"$runtime" network create "$network" >/dev/null
-"$runtime" volume create "$volume" >/dev/null
-"$runtime" run -d --name "$database" --network "$network" \
-    -e MARIADB_DATABASE=matomo -e MARIADB_USER=matomo \
-    -e "MARIADB_PASSWORD=$password" -e "MARIADB_ROOT_PASSWORD=$password" \
-    mariadb:11.4 >/dev/null
+compose() {
+    "$runtime" compose --project-name "$name" --env-file "$temporary/.env" \
+        -f "$temporary/compose.yaml" "$@"
+}
+
+write_compose() {
+    MATOMO_TEST_IMAGE="$1" \
+    MATOMO_TEST_CONFIG_DIR="$temporary/config" \
+    MATOMO_TEST_PLUGIN_DIR="$temporary/plugins" \
+    MATOMO_TEST_APACHE_CONF_DIR="$temporary/apache-conf" \
+    awk '
+        /^  (matomo|archiver):$/ {
+            service = $1
+            sub(/:$/, "", service)
+            print
+            next
+        }
+        /^x-matomo-image: &matomo-image / {
+            print "x-matomo-image: &matomo-image " ENVIRON["MATOMO_TEST_IMAGE"]
+            image_found++
+            next
+        }
+        /^  database:$/ {
+            service = "database"
+            print
+            next
+        }
+        service == "matomo" && /^      - "8080:80"$/ {
+            print "      - \"127.0.0.1::80\""
+            port_found = 1
+            next
+        }
+        (service == "matomo" || service == "archiver") && /^      - \.\/config:\/etc\/matomo:ro$/ {
+            print "      - " ENVIRON["MATOMO_TEST_CONFIG_DIR"] ":/etc/matomo:ro"
+            config_found++
+            next
+        }
+        (service == "matomo" || service == "archiver") && /^      - \.\/plugins:\/opt\/matomo\/plugins:ro$/ {
+            print "      - " ENVIRON["MATOMO_TEST_PLUGIN_DIR"] ":/opt/matomo/plugins:ro"
+            plugins_found++
+            next
+        }
+        service == "matomo" && /^      # - \.\/apache-conf:\/etc\/apache2\/custom-conf:ro$/ {
+            print "      - " ENVIRON["MATOMO_TEST_APACHE_CONF_DIR"] ":/etc/apache2/custom-conf:ro"
+            apache_found = 1
+            next
+        }
+        { print }
+        END {
+            if (image_found != 1 || !port_found || config_found != 2 || plugins_found != 2 || !apache_found) {
+                exit 1
+            }
+        }
+    ' "$root/compose.example.yaml" > "$temporary/compose.yaml" || {
+        echo >&2 "Could not apply test settings to the Compose example"
+        return 1
+    }
+}
+
+matomo_exec() {
+    compose exec -T matomo "$@"
+}
+
+matomo_exec_www_data() {
+    compose exec -T --user www-data matomo "$@"
+}
+
+cleanup() {
+    status=$?
+    trap - EXIT
+    if [ "$status" -ne 0 ]; then
+        compose logs matomo >&2 || true
+        compose logs archiver >&2 || true
+        compose logs database >&2 || true
+    fi
+    compose down --volumes --remove-orphans >/dev/null 2>&1 || true
+    "$runtime" image rm "$upgrade" >/dev/null 2>&1 || true
+    rm -rf "$temporary"
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+write_compose "$image"
+compose config --quiet
+printf 'MATOMO_DB_PASSWORD=%s\nMARIADB_ROOT_PASSWORD=%s\n' \
+    "$database_password" "$root_password" > "$temporary/missing-schedule.env"
+if "$runtime" compose --project-name "$name" --env-file "$temporary/missing-schedule.env" \
+    -f "$temporary/compose.yaml" config --quiet > "$temporary/missing-schedule.log" 2>&1; then
+    echo >&2 "Compose should require MATOMO_ARCHIVE_SCHEDULE"
+    exit 1
+fi
+grep -q 'MATOMO_ARCHIVE_SCHEDULE' "$temporary/missing-schedule.log"
+"$runtime" run --rm --entrypoint grep "$image" -q \
+    '^enable_browser_archiving_triggering = 0$' /etc/matomo/common.config.ini.php
+compose up -d database
 
 attempt=0
-until "$runtime" exec "$database" healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; do
+until compose exec -T database healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; do
     attempt=$((attempt + 1))
     [ "$attempt" -lt 60 ] || { echo >&2 "Database did not become ready"; exit 1; }
     sleep 2
 done
+packet_size="$(compose exec -T database sh -c \
+    'MYSQL_PWD="$MARIADB_PASSWORD" mariadb --host=127.0.0.1 --user="$MARIADB_USER" --batch --skip-column-names --execute="SELECT @@global.max_allowed_packet"')"
+[ "$packet_size" -ge 64000000 ] || {
+    echo >&2 "MariaDB max_allowed_packet is $packet_size, expected at least 64000000"
+    exit 1
+}
 
 start() {
-    start_image="$1"
-    shift
-    "$runtime" run -d --platform "$platform" --name "$name" --network "$network" \
-        -p 127.0.0.1::80 \
-        -e "TEST_DB_HOST=$database" -e "TEST_DB_PASSWORD=$password" \
-        -v "$volume:/var/lib/matomo" \
-        -v "$temporary/config:/etc/matomo:ro" \
-        -v "$temporary/plugins:/opt/matomo/plugins:ro" \
-        "$@" "$start_image" >/dev/null
-    port="$("$runtime" port "$name" 80/tcp | head -n 1 | sed 's/.*://')"
+    write_compose "$1"
+    compose up -d --force-recreate matomo >/dev/null
+    port="$(compose port matomo 80 | head -n 1 | sed 's/.*://')"
     url="http://127.0.0.1:$port"
     attempt=0
     until curl -fsS "$url/matomo.js" -o /dev/null; do
@@ -87,7 +163,7 @@ cache_control() {
 }
 
 probe() {
-    "$runtime" exec --user www-data "$name" php /tmp/image-config-test.php "$@"
+    matomo_exec_www_data php /tmp/image-config-test.php "$@"
 }
 
 access_policy() {
@@ -116,28 +192,30 @@ access_policy() {
 }
 
 start "$image"
+matomo_exec cmp /usr/local/share/matomo/misc-user-index.html \
+    /var/lib/matomo/misc/user/index.html
 # The archive does not ship these rules; verify build-time generation rather than installer effects.
 for directory in config core lang tmp libs vendor plugins misc node_modules js; do
-    "$runtime" exec "$name" test -s "/var/www/html/$directory/.htaccess"
+    matomo_exec test -s "/var/www/html/$directory/.htaccess"
 done
-"$runtime" exec "$name" test ! -e /var/www/html/config/config.ini.php
-"$runtime" cp "$root/tests/fixtures/ImageTest/asset.js" "$name:/var/www/html/tmp/private.js"
+matomo_exec test ! -e /var/www/html/config/config.ini.php
+compose cp "$root/tests/fixtures/ImageTest/asset.js" matomo:/var/www/html/tmp/private.js
 # tmp is writable, so its URL-level deny must hold even when its native access file is weakened.
-"$runtime" exec --user www-data "$name" sh -c 'printf "Require all granted\n" > /var/www/html/tmp/.htaccess'
+matomo_exec_www_data sh -c 'printf "Require all granted\n" > /var/www/html/tmp/.htaccess'
 access_policy
 if tr -d '\r' < "$temporary/headers" | grep -qi '^X-Image-Test:'; then
     echo >&2 "Custom Apache header should not be present without a mount"
     exit 1
 fi
-"$runtime" cp "$root/tests/config.php" "$name:/tmp/image-config-test.php"
-"$runtime" cp "$root/tests/install.php" "$name:/tmp/image-install-test.php"
-"$runtime" exec "$name" php -r '
+compose cp "$root/tests/config.php" matomo:/tmp/image-config-test.php
+compose cp "$root/tests/install.php" matomo:/tmp/image-install-test.php
+matomo_exec php -r '
     foreach (["json", "gd", "mbstring", "mysqli", "pdo_mysql", "zip", "bcmath", "Zend OPcache"] as $extension) {
         if (!extension_loaded($extension)) throw new RuntimeException("Missing PHP extension: " . $extension);
     }
 '
-"$runtime" exec "$name" sh -c 'mysql --version; mysqldump --version; mysqladmin --version'
-"$runtime" exec "$name" apache2ctl -t
+matomo_exec sh -c 'mysql --version; mysqldump --version; mysqladmin --version'
+matomo_exec apache2ctl -t
 
 http_status "/index.php?module=Installation&action=welcome" 200
 http_status "/index.php?module=Installation&action=systemCheck" 200
@@ -146,12 +224,27 @@ if grep -q "couldn&#039;t write\|couldn't write" "$temporary/response"; then
     exit 1
 fi
 probe de first
-"$runtime" exec --user www-data "$name" php /tmp/image-install-test.php
-"$runtime" exec --user www-data "$name" php console core:update --yes
-"$runtime" exec --user www-data "$name" php console plugin:activate ImageTest
-"$runtime" exec --user www-data "$name" php console config:set 'General.default_language="fi"'
+matomo_exec_www_data php /tmp/image-install-test.php
+matomo_exec_www_data php console core:update --yes
+matomo_exec_www_data php console plugin:activate ImageTest
+matomo_exec_www_data php console config:set 'General.default_language="fi"'
 probe fi first
-if ! "$runtime" exec --user www-data "$name" php console diagnostics:run \
+compose up -d archiver
+compose exec -T archiver sh -c 'test "$(cat /proc/1/comm)" = cron'
+compose exec -T archiver grep -Fqx \
+    "$archive_schedule www-data /usr/local/bin/matomo-archive >> /proc/1/fd/1 2>&1" \
+    /etc/cron.d/matomo-archive
+compose exec -T --user www-data archiver env PATH=/usr/bin:/bin \
+    /usr/local/bin/matomo-archive --force-idsites=1
+if MATOMO_ARCHIVE_SCHEDULE="99 * * * *" \
+    compose run --rm --no-deps archiver > "$temporary/invalid-schedule.log" 2>&1; then
+    echo >&2 "Invalid archive schedule should fail startup"
+    exit 1
+fi
+grep -q 'MATOMO_ARCHIVE_SCHEDULE must be a valid five-field numeric cron schedule' \
+    "$temporary/invalid-schedule.log"
+if ! matomo_exec_www_data php console diagnostics:run \
+    --matomo-domain=http://127.0.0.1 \
     > "$temporary/status-report" 2>&1; then
     cat "$temporary/status-report" >&2
     echo >&2 "Matomo status report failed"
@@ -163,26 +256,36 @@ if grep -Eiq '(^|[^[:alpha:]])ERROR([^[:alpha:]]|$)|[0-9]+ errors detected' \
     echo >&2 "Matomo status report contains errors"
     exit 1
 fi
+# This test's Finnish locale leaves only its HTTP/SSL and missing-GeoIP advisories.
+warning_count="$(grep -Eio '(^|[^[:alpha:]])WARNING([^[:alpha:]]|$)' \
+    "$temporary/status-report" | wc -l | tr -d '[:space:]')"
+if [ "$warning_count" -ne 2 ] \
+    || ! grep -Fq 'Pakotettu SSL-yhteys: WARNING' "$temporary/status-report" \
+    || ! grep -Fq 'Geopaikannus: WARNING' "$temporary/status-report"; then
+    cat "$temporary/status-report" >&2
+    echo >&2 "Matomo status report contains unexpected warnings"
+    exit 1
+fi
 
-"$runtime" cp "$root/tests/fixtures/ImageTest/asset.js" "$name:/var/www/html/tmp/private.js"
+compose cp "$root/tests/fixtures/ImageTest/asset.js" matomo:/var/www/html/tmp/private.js
 access_policy
 http_status "/matomo.php?idsite=1&rec=1&url=https%3A%2F%2Fexample.invalid%2F" 200
 
 cp "$root/tests/fixtures/replacement.config.ini.php" "$temporary/config/new.config.ini.php"
 mv "$temporary/config/new.config.ini.php" "$temporary/config/common.config.ini.php"
-"$runtime" exec --user www-data "$name" php console core:clear-caches
+matomo_exec_www_data php console core:clear-caches
 probe fi replacement
 
-"$runtime" exec --user www-data "$name" sh -c '
+matomo_exec_www_data sh -c '
     printf "window.persisted = true;\n" > /var/lib/matomo/tagmanager/container_image_test.js
     printf "{\"persisted\":true}\n" > /var/lib/matomo/tagmanager/container_image_test.json
     printf "window.preview = true;\n" > /var/lib/matomo/tagmanager/container_image_test_preview.js
     printf "private\n" > /var/lib/matomo/geoip/private.mmdb
     cp /var/www/html/plugins/Morpheus/images/logo.svg /var/lib/matomo/misc/user/logo.svg
 '
-"$runtime" cp "$root/tests/fixtures/ImageTest/asset.js" "$name:/var/lib/matomo/misc/user/asset.js"
-"$runtime" cp "$root/tests/fixtures/ImageTest/private.php" "$name:/var/lib/matomo/misc/user/private.php"
-"$runtime" cp "$root/tests/fixtures/ImageTest/private.php" "$name:/var/lib/matomo/tagmanager/private.php"
+compose cp "$root/tests/fixtures/ImageTest/asset.js" matomo:/var/lib/matomo/misc/user/asset.js
+compose cp "$root/tests/fixtures/ImageTest/private.php" matomo:/var/lib/matomo/misc/user/private.php
+compose cp "$root/tests/fixtures/ImageTest/private.php" matomo:/var/lib/matomo/tagmanager/private.php
 cache_control /js/container_image_test.js 'max-age=60, must-revalidate'
 cache_control /js/container_image_test.json 'max-age=60, must-revalidate'
 http_status /tagmanager/container_image_test.js 403
@@ -194,11 +297,11 @@ http_status /misc/user/logo.svg 200
 cache_control /js/container_image_test_preview.js 'private, no-cache, no-store'
 
 "$runtime" build --platform "$platform" --build-arg "IMAGE=$image" -t "$upgrade" -f "$root/tests/fixtures/upgrade.Dockerfile" "$root/tests/fixtures"
-"$runtime" rm -f "$name" >/dev/null
+compose stop matomo >/dev/null
 printf 'Header set X-Image-Test "custom-config"\n' > "$temporary/apache-conf/custom.conf"
 printf 'Header set X-Image-Second "second-config"\n' > "$temporary/apache-conf/second.conf"
 printf 'InvalidApacheDirective on\n' > "$temporary/apache-conf/ignored.txt"
-start "$upgrade" -v "$temporary/apache-conf:/etc/apache2/custom-conf:ro"
+start "$upgrade"
 access_policy
 if ! tr -d '\r' < "$temporary/headers" | grep -qix 'X-Image-Test: custom-config'; then
     echo >&2 "Custom Apache configuration was not applied"
@@ -208,10 +311,10 @@ if ! tr -d '\r' < "$temporary/headers" | grep -qix 'X-Image-Second: second-confi
     echo >&2 "Second Apache configuration was not applied"
     exit 1
 fi
-"$runtime" cp "$root/tests/config.php" "$name:/tmp/image-config-test.php"
+compose cp "$root/tests/config.php" matomo:/tmp/image-config-test.php
 probe fi replacement upgraded
-"$runtime" exec --user www-data "$name" php console core:update --yes
-"$runtime" exec --user www-data "$name" php console custom-matomo-js:update
+matomo_exec_www_data php console core:update --yes
+matomo_exec_www_data php console custom-matomo-js:update
 cache_control /js/container_image_test.js 'max-age=60, must-revalidate'
 cache_control /js/container_image_test.json 'max-age=60, must-revalidate'
 cache_control /js/container_image_test_preview.js 'private, no-cache, no-store'
@@ -219,13 +322,13 @@ http_status /misc/user/logo.svg 200
 http_status /tmp/private.js 403
 http_status /misc/user/asset.js 200
 http_status /misc/user/private.php 403
-"$runtime" exec "$name" test -f /var/lib/matomo/geoip/private.mmdb
-"$runtime" exec "$name" test ! -e /var/www/html/tmp/private.js
+matomo_exec test -f /var/lib/matomo/geoip/private.mmdb
+matomo_exec test ! -e /var/www/html/tmp/private.js
 
 printf 'Header set X-Image-Test "replacement"\n' > "$temporary/apache-conf/new.conf"
 mv "$temporary/apache-conf/new.conf" "$temporary/apache-conf/custom.conf"
-"$runtime" restart "$name" >/dev/null
-port="$("$runtime" port "$name" 80/tcp | head -n 1 | sed 's/.*://')"
+compose restart matomo >/dev/null
+port="$(compose port matomo 80 | head -n 1 | sed 's/.*://')"
 url="http://127.0.0.1:$port"
 attempt=0
 until curl -fsS -D "$temporary/headers" -o /dev/null "$url/matomo.js" \
@@ -235,31 +338,23 @@ until curl -fsS -D "$temporary/headers" -o /dev/null "$url/matomo.js" \
     sleep 1
 done
 
-"$runtime" rm -f "$name" >/dev/null
+compose rm -sf matomo >/dev/null
+write_compose "$image"
 printf 'InvalidApacheDirective on\n' > "$temporary/apache-conf/custom.conf"
-if "$runtime" run --rm --platform "$platform" \
-    -v "$volume:/var/lib/matomo" \
-    -v "$temporary/apache-conf:/etc/apache2/custom-conf:ro" \
-    "$image" > "$temporary/invalid.log" 2>&1; then
+if compose run --rm --no-deps matomo > "$temporary/invalid.log" 2>&1; then
     echo >&2 "Invalid Apache configuration should fail"
     exit 1
 fi
 grep -q 'InvalidApacheDirective' "$temporary/invalid.log"
 mkdir "$temporary/plugins/CoreHome"
-if "$runtime" run --rm --platform "$platform" \
-    -v "$volume:/var/lib/matomo" \
-    -v "$temporary/plugins:/opt/matomo/plugins:ro" \
-    "$image" true > "$temporary/invalid.log" 2>&1; then
+if compose run --rm --no-deps matomo true > "$temporary/invalid.log" 2>&1; then
     echo >&2 "Bundled plugin collision should fail startup"
     exit 1
 fi
 grep -q 'conflicts with a bundled plugin' "$temporary/invalid.log"
 rmdir "$temporary/plugins/CoreHome"
 cp "$root/tests/fixtures/ImageTest/private.php" "$temporary/config/common.config.ini.php"
-if "$runtime" run --rm --platform "$platform" \
-    -v "$volume:/var/lib/matomo" \
-    -v "$temporary/config:/etc/matomo:ro" \
-    "$image" true > "$temporary/invalid.log" 2>&1; then
+if compose run --rm --no-deps matomo true > "$temporary/invalid.log" 2>&1; then
     echo >&2 "Malformed configuration should fail startup"
     exit 1
 fi

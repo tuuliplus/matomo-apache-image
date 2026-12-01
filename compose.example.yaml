@@ -1,10 +1,12 @@
 # Copy this example to compose.yaml and adjust it for your installation.
 # Keep Matomo and its database together for a simple starting setup.
+# Keep both Matomo services on the same release by changing this image tag once.
+x-matomo-image: &matomo-image ghcr.io/tuuliplus/matomo-apache-image:6.0.0
+
 services:
   # Use this name so the commands in the README work without changes.
   matomo:
-    # Pin the Matomo version so upgrades happen when you choose.
-    image: ghcr.io/tuuliplus/matomo-apache-image:6.0.0
+    image: *matomo-image
     # Prefill the web installer with the database settings used below.
     environment:
       # Use the database service's name so its address stays the same after upgrades.
@@ -33,6 +35,30 @@ services:
     # Restart after a crash or reboot, unless you stopped the service yourself.
     restart: unless-stopped
 
+  # Run Matomo's scheduled report archiving outside the web container.
+  archiver:
+    # Use the same image and persistent installation as the web service.
+    image: *matomo-image
+    # Require a report schedule instead of silently disabling scheduled archiving.
+    environment:
+      MATOMO_ARCHIVE_SCHEDULE: ${MATOMO_ARCHIVE_SCHEDULE:?Set MATOMO_ARCHIVE_SCHEDULE in .env}
+    # Run the configured cron schedule in the foreground for container supervision.
+    command: ["/usr/local/bin/matomo-cron"]
+    # Initialize the shared state through the web service before starting cron.
+    depends_on:
+      - matomo
+    # The image's HTTP healthcheck does not apply to this cron-only container.
+    healthcheck:
+      disable: true
+    volumes:
+      # Use the same installation state as the web service.
+      - matomo-state:/var/lib/matomo
+      # Apply the same common settings and custom plugins during archiving.
+      - ./config:/etc/matomo:ro
+      - ./plugins:/opt/matomo/plugins:ro
+    # Keep scheduled archiving active after a crash or reboot.
+    restart: unless-stopped
+
   # Use this name as the database server address in Matomo's installer.
   database:
     # Pin the database version so upgrades happen when you choose.
@@ -47,6 +73,8 @@ services:
       MARIADB_PASSWORD: ${MATOMO_DB_PASSWORD:?Set MATOMO_DB_PASSWORD in .env}
       # Require an administrator password from .env instead of allowing an empty one.
       MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:?Set MARIADB_ROOT_PASSWORD in .env}
+    # Match Matomo's recommended minimum packet size.
+    command: ["--max-allowed-packet=64M"]
     # Store data outside the container so replacing it does not erase the database.
     volumes:
       # Use a named volume to retain data when the container is upgraded.

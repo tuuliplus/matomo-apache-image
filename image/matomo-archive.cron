@@ -1,0 +1,2 @@
+# The cron service replaces this marker with MATOMO_ARCHIVE_SCHEDULE at startup.
+@MATOMO_ARCHIVE_SCHEDULE@ www-data /usr/local/bin/matomo-archive >> /proc/1/fd/1 2>&1

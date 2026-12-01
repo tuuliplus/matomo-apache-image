@@ -1,0 +1,60 @@
+#!/bin/sh
+set -eu
+
+# Keep direct invocations usable; Compose requires operators to set this explicitly.
+schedule="${MATOMO_ARCHIVE_SCHEDULE:-5 * * * *}"
+
+case "$schedule" in
+    # Cron aliases are valid schedules but do not use the five-field form below.
+    @hourly|@daily|@weekly|@monthly|@yearly|@annually|@midnight)
+        ;;
+    *)
+        if ! printf '%s\n' "$schedule" | awk '
+            # Check comma-separated values, ranges and steps against the cron field limits.
+            function valid_field(value, low, high, terms, term_count, i, parts, part_count, base, bounds, bound_count, first, last) {
+                if (value ~ /(^,|,$|,,)/) return 0
+                term_count = split(value, terms, ",")
+                for (i = 1; i <= term_count; i++) {
+                    if (terms[i] ~ /(^\/|\/$|\/\/)/) return 0
+                    part_count = split(terms[i], parts, "/")
+                    if (part_count > 2 || (part_count == 2 && (parts[2] !~ /^[0-9]+$/ || parts[2] + 0 < 1))) return 0
+                    base = parts[1]
+                    if (base == "*") continue
+                    if (base ~ /(^-|-$|--)/) return 0
+                    bound_count = split(base, bounds, "-")
+                    if (bound_count > 2 || bounds[1] !~ /^[0-9]+$/) return 0
+                    first = bounds[1] + 0
+                    last = first
+                    if (bound_count == 2) {
+                        if (bounds[2] !~ /^[0-9]+$/) return 0
+                        last = bounds[2] + 0
+                    }
+                    if (first < low || last > high || first > last) return 0
+                }
+                return 1
+            }
+            # Require one line, five fields and only numeric cron syntax.
+            NR > 1 || NF != 5 || $0 !~ /^[0-9*\/, -]+$/ { exit 1 }
+            {
+                if (!valid_field($1, 0, 59) || !valid_field($2, 0, 23) ||
+                    !valid_field($3, 1, 31) || !valid_field($4, 1, 12) ||
+                    !valid_field($5, 0, 7)) exit 1
+            }
+            END {
+                if (NR != 1) exit 1
+            }
+        '; then
+            echo >&2 "MATOMO_ARCHIVE_SCHEDULE must be a valid five-field numeric cron schedule"
+            exit 1
+        fi
+        ;;
+esac
+
+# Install the validated schedule in the system crontab using its required user field.
+sed "s|@MATOMO_ARCHIVE_SCHEDULE@|$schedule|" \
+    /usr/local/share/matomo/matomo-archive.cron \
+    > /etc/cron.d/matomo-archive
+chmod 0644 /etc/cron.d/matomo-archive
+
+# Keep cron in the foreground so the container runtime can supervise it.
+exec cron -f

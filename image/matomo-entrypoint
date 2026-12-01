@@ -8,6 +8,10 @@ if [ "$(id -u)" = 0 ]; then
     for directory in config geoip tagmanager misc/user; do
         mkdir -p "/var/lib/matomo/$directory"
     done
+    # Keep Matomo's expected placeholder present in new and existing state volumes.
+    if [ ! -e /var/lib/matomo/misc/user/index.html ]; then
+        cp /usr/local/share/matomo/misc-user-index.html /var/lib/matomo/misc/user/index.html
+    fi
     # Let Matomo update saved data without changing permissions on your mounted settings or plugins.
     chown -R www-data:www-data /var/lib/matomo
     # Link to common settings instead of copying them so edits in the mounted folder stay visible.

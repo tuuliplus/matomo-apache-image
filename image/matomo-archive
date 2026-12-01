@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+
+cd /var/www/html
+exec /usr/local/bin/php console core:archive "$@"

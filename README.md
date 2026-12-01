@@ -13,14 +13,30 @@ Images are published after CI passes, not simply because an upstream tag exists.
 The publishing workflow must first be pushed to `main`; the registry is not
 populated by a local build.
 
+## Requirements
+
+To run the image, install Docker Engine or Podman. Compose is required if you
+want to use the example stack or run the integration tests:
+
+- Docker: Docker Compose v2, invoked as `docker compose`.
+- Podman: a compatible Compose provider for `podman compose`.
+
+The integration tests also require `sh`, the selected runtime's Compose command
+and image build support, plus `curl` and `openssl`. Build the test image first
+as shown in [Validation](#validation). Set `CONTAINER_RUNTIME=podman` to run
+the same tests with Podman.
+
 ## Quick start
 
-Create a local `.env` containing two different, strong passwords:
+Copy [.env.example](./.env.example) and replace the password placeholders with
+two different, strong passwords:
 
-```dotenv
-MATOMO_DB_PASSWORD=replace-with-a-strong-password
-MARIADB_ROOT_PASSWORD=replace-with-another-strong-password
+```sh
+cp .env.example .env
 ```
+
+The example `.env` sets the required `MATOMO_ARCHIVE_SCHEDULE` to five minutes
+past each hour. Change it there to use another supported cron schedule.
 
 Copy the example to your own ignored deployment file, then start the services:
 
@@ -108,6 +124,7 @@ Edit the supplied `config/common.config.ini.php`, keeping its PHP exit header:
 ; <?php exit; ?> DO NOT REMOVE THIS LINE
 [General]
 enable_auto_update = 0
+enable_browser_archiving_triggering = 0
 ```
 
 The image build copies this same file as its default configuration; there is no
@@ -256,14 +273,20 @@ Manager files survive recreation. Tag Manager retains its standard `/js/`
 public URLs; a dedicated storage directory and Apache alias separate generated
 containers from the upstream JavaScript shipped in each release.
 
-For production, schedule archiving outside the web container, for example:
+The Compose example includes an `archiver` service that runs Matomo's archive
+command as `www-data` using the required `MATOMO_ARCHIVE_SCHEDULE` from `.env`.
+The example schedule is five minutes past each hour; use a five-field cron
+schedule such as `*/15 * * * *` to run every 15 minutes. The service shares the web
+container's state, configuration and custom plugins. Browser-triggered
+archiving is disabled by the baked-in common configuration, so keep a scheduled
+archiver enabled. For deployments without the example service, schedule the
+command separately:
 
 ```sh
 docker compose exec --user www-data matomo php console core:archive --url=https://analytics.example.com/
 ```
 
-If disabling browser archiving, configure that explicitly and ensure this
-scheduled command succeeds. There is no bundled cron daemon.
+Ensure the scheduled command succeeds before relying on archived reports.
 
 ## Podman
 
@@ -445,13 +468,17 @@ CONTAINER_RUNTIME=podman sh tests/image.sh matomo-apache-image:test
 ```
 
 The integration test creates and removes its own containers, network and state
-volume. It checks PHP/client availability, installer access, a real MariaDB
+volume using the services in `compose.example.yaml` and an isolated Compose
+project. It generates a temporary Compose copy for the test image, mounts and
+ephemeral port, leaving the example unchanged. It checks PHP/client
+availability, installer access, a real MariaDB
 installation and CLI migrations, plugin activation/autoloading, common/local
 configuration precedence, a Matomo status report with no errors, atomic
 directory-mounted configuration replacement, HTTP denies and allowed assets,
 persistent generated files, and recreation with a derivative image containing
 a new default and directory-mounted Apache settings, including an atomic file
-replacement.
+replacement. The tests require Docker Compose; for Podman, `podman compose`
+must have a compatible Compose provider installed.
 It also checks startup failures for invalid Apache and INI configuration and
 plugin collisions. The derivative-image check
 tests upgrade storage semantics, not a migration between two real Matomo

@@ -8,12 +8,13 @@ require PIWIK_DOCUMENT_ROOT . '/core/bootstrap.php';
 
 $config = Piwik\Config::getInstance();
 $config->database = array_replace($config->database, [
-    'host' => getenv('TEST_DB_HOST'),
+    'host' => getenv('MATOMO_DATABASE_HOST'),
     'username' => 'matomo',
-    'password' => getenv('TEST_DB_PASSWORD'),
+    'password' => getenv('MATOMO_DATABASE_PASSWORD'),
     'dbname' => 'matomo',
     'tables_prefix' => 'matomo_',
     'charset' => 'utf8mb4',
+    'collation' => 'utf8mb4_uca1400_ai_ci',
 ]);
 $config->General['salt'] = bin2hex(random_bytes(16));
 $config->General['installation_in_progress'] = 1;
@@ -40,6 +41,7 @@ Piwik\Access::doAsSuperUser(function () use ($manager): void {
     $users->setSuperUserAccess('image-test-admin', true);
     Piwik\Plugins\SitesManager\API::getInstance()->addSite('Image test', 'https://example.invalid/');
 });
+Piwik\SettingsPiwik::overwritePiwikUrl('http://127.0.0.1/');
 unset($config->General['installation_in_progress']);
 $config->forceSave();
 echo "Created a real Matomo database and installation.\n";

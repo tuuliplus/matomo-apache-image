@@ -6,3 +6,5 @@
 [General]
 ; Replace application code through image updates, not the web-based code downloader.
 enable_auto_update = 0
+; Use the scheduled archive service instead of browser-triggered archiving.
+enable_browser_archiving_triggering = 0

@@ -36,6 +36,10 @@ details.
 
 - Use consistent, descriptive filenames and avoid unnecessary renaming.
 - Define repeated values and shared configuration once where practical.
+- In Compose files, define shared image references and their versions once, then
+  reuse them for related services with YAML anchors and aliases.
+- Name services for the work they perform; avoid names that suggest they store
+  artifacts when they actually run a process.
 - Use built-in reuse mechanisms rather than custom substitution logic.
 - Make it clear from their names which files are examples.
 

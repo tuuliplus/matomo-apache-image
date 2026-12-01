@@ -66,6 +66,8 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends \
         # Provide MySQL-compatible clients from MariaDB for ExtraTools database commands.
         default-mysql-client \
+        # Run scheduled Matomo archiving in the separate Compose service.
+        cron \
         # Supply the files needed to build PHP's image, ZIP and international-text support.
         libfreetype-dev libjpeg62-turbo-dev libpng-dev libzip-dev libonig-dev; \
     # Let Matomo generate images and reports that use fonts and JPEG images.
@@ -75,7 +77,7 @@ RUN set -eux; \
     # Allow temporary build packages to be removed once the PHP features have been compiled.
     apt-mark auto '.*' > /dev/null; \
     # Keep the base image's packages and database tools when removing build-only packages.
-    apt-mark manual $savedAptMark default-mysql-client; \
+    apt-mark manual $savedAptMark default-mysql-client cron; \
     # Find the system libraries PHP still needs before removing the build tools.
     ldd "$(php -r 'echo ini_get("extension_dir");')"/*.so \
         # Skip libraries supplied by PHP itself and use paths Debian can match to its packages.
@@ -107,6 +109,14 @@ COPY --from=matomo-source /release/ /var/www/html/
 COPY image/bootstrap.php /var/www/html/bootstrap.php
 # Keep our storage settings read-only and separate from the user's saved configuration.
 COPY image/config.php /usr/local/share/matomo/config.php
+# Run Matomo's archive command from cron as the unprivileged web-server user.
+COPY --chmod=755 image/matomo-archive /usr/local/bin/matomo-archive
+# Prepare the configurable cron service without changing the web-server entrypoint.
+COPY --chmod=755 image/matomo-cron /usr/local/bin/matomo-cron
+# Keep the cron entry template available to the cron service at startup.
+COPY image/matomo-archive.cron /usr/local/share/matomo/matomo-archive.cron
+# Preserve Matomo's expected placeholder in persistent state after misc/user becomes a symlink.
+COPY --from=matomo-source /release/misc/user/index.html /usr/local/share/matomo/misc-user-index.html
 # Include the license so people receiving the image can see the terms for its custom files.
 COPY LICENSE /usr/local/share/matomo/LICENSE.image
 # Share defaults with the editable host example instead of maintaining two configuration files.
