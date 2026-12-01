@@ -1,5 +1,11 @@
+# Deny build-context files by default so local secrets, state, plugins and tests are not sent.
 *
-!Dockerfile
+# Ship the packaging license with the image.
 !LICENSE
+# Include only the shared default configuration, not other local configuration or secrets.
+!config/
+!config/common.config.ini.php
+# Re-include the parent directory so the following recursive exception can include its files.
 !image/
+# Include runtime configuration and the entrypoint copied by the Dockerfile.
 !image/**

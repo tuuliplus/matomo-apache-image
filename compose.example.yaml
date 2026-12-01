@@ -1,0 +1,60 @@
+# Copy this example to compose.yaml and adjust it for your installation.
+# Keep Matomo and its database together for a simple starting setup.
+services:
+  # Use this name so the commands in the README work without changes.
+  matomo:
+    # Pin the Matomo version so upgrades happen when you choose.
+    image: ghcr.io/tuuliplus/matomo-apache-image:6.0.0
+    # Prefill the web installer with the database settings used below.
+    environment:
+      # Use the database service's name so its address stays the same after upgrades.
+      MATOMO_DATABASE_HOST: database
+      # Use the database and account created for Matomo.
+      MATOMO_DATABASE_DBNAME: matomo
+      MATOMO_DATABASE_USERNAME: matomo
+      # Reuse the database account's password from .env.
+      MATOMO_DATABASE_PASSWORD: ${MATOMO_DB_PASSWORD:?Set MATOMO_DB_PASSWORD in .env}
+      # Select the database engine provided by this example.
+      MATOMO_DATABASE_SCHEMA: Mariadb
+    # Make Matomo available in a browser or through a reverse proxy.
+    ports:
+      # Allow access through the server's address; this also makes the installer publicly available.
+      - "8080:80"
+    # Keep saved data and custom settings separate from the code replaced during upgrades.
+    volumes:
+      # Keep Matomo's settings and generated files when the container is upgraded.
+      - matomo-state:/var/lib/matomo
+      # Mount the whole folder so saved edits stay visible; make it read-only to protect settings.
+      - ./config:/etc/matomo:ro
+      # Load your own plugins without replacing those included in the image.
+      - ./plugins:/opt/matomo/plugins:ro
+    # Restart after a crash or reboot, unless you stopped the service yourself.
+    restart: unless-stopped
+
+  # Use this name as the database server address in Matomo's installer.
+  database:
+    # Pin the database version so upgrades happen when you choose.
+    image: mariadb:11.4.14
+    # Set up the database on first start instead of creating it by hand.
+    environment:
+      # Give Matomo its own database to keep its data separate.
+      MARIADB_DATABASE: matomo
+      # Give Matomo its own account instead of full administrator access.
+      MARIADB_USER: matomo
+      # Require Matomo's database password from .env; stop setup if it is missing.
+      MARIADB_PASSWORD: ${MATOMO_DB_PASSWORD:?Set MATOMO_DB_PASSWORD in .env}
+      # Require an administrator password from .env instead of allowing an empty one.
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:?Set MARIADB_ROOT_PASSWORD in .env}
+    # Store data outside the container so replacing it does not erase the database.
+    volumes:
+      # Use a named volume to retain data when the container is upgraded.
+      - database:/var/lib/mysql
+    # Restart after a crash or reboot, unless you stopped the service yourself.
+    restart: unless-stopped
+
+# Let Compose create storage for this setup instead of creating it by hand.
+volumes:
+  # Keep Matomo's saved files separate from the database for backups.
+  matomo-state:
+  # Keep database storage available when its container is replaced.
+  database:

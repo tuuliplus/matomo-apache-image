@@ -1,42 +1,56 @@
 #!/bin/sh
+# Stop on errors or missing values rather than starting with an incomplete setup.
 set -eu
 
+# Preparing folders and changing their owner requires root; later starts can use another user.
 if [ "$(id -u)" = 0 ]; then
+    # Create missing folders without replacing settings or files saved by earlier containers.
     for directory in config geoip tagmanager misc/user; do
         mkdir -p "/var/lib/matomo/$directory"
     done
-    # Only the state volume is writable; never change ownership of host plugin/config mounts.
+    # Let Matomo update saved data without changing permissions on your mounted settings or plugins.
     chown -R www-data:www-data /var/lib/matomo
+    # Link to common settings instead of copying them so edits in the mounted folder stay visible.
     ln -sfn /etc/matomo/common.config.ini.php /var/lib/matomo/config/common.config.ini.php
+    # Let Matomo load the storage settings supplied by this image.
     ln -sfn /usr/local/share/matomo/config.php /var/lib/matomo/config/config.php
 fi
 
+# Stop early if folder setup is missing instead of letting Matomo start with incomplete settings.
 if [ ! -d /var/lib/matomo/config ] || [ ! -L /var/lib/matomo/config/config.php ]; then
     echo >&2 "Matomo state is not initialized. Start the container with the default user first."
     exit 1
 fi
 
+# Use Matomo's own reader to catch invalid settings before starting the web server.
 if [ -e /etc/matomo/common.config.ini.php ]; then
     php -r '
         require "/var/www/html/vendor/autoload.php";
         (new Matomo\Ini\IniReader())->readFile("/etc/matomo/common.config.ini.php");
     '
 elif [ -L /etc/matomo/common.config.ini.php ]; then
+    # A missing optional settings file is allowed, but a broken link should not be silently ignored.
     echo >&2 "The common configuration symlink has no readable target."
     exit 1
 fi
 
+# Check custom plugins now so unsupported layouts produce a clear startup error.
 for plugin in /opt/matomo/plugins/*; do
+    # Allow an empty plugins folder while still checking broken links.
     [ -e "$plugin" ] || [ -L "$plugin" ] || continue
+    # Require plugins to be stored here as folders, not files or links to other locations.
     if [ ! -d "$plugin" ] || [ -L "$plugin" ]; then
         echo >&2 "Custom plugins must be directories, not files or symlinks: $plugin"
         exit 1
     fi
     name="$(basename "$plugin")"
+    # Prevent a custom plugin from replacing one included with this Matomo release.
     if [ -e "/var/www/html/plugins/$name" ]; then
         echo >&2 "Custom plugin conflicts with a bundled plugin: $name"
         exit 1
     fi
 done
 
+# Keep the official PHP startup behavior for both Apache and maintenance commands.
+# Replace this script so container stop signals reach the command directly.
 exec docker-php-entrypoint "$@"

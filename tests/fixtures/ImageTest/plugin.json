@@ -3,7 +3,6 @@
   "version": "1.0.0",
   "description": "Container integration test fixture",
   "require": {
-    "matomo": ">=6.0.0",
-    "php": ">=8.2.0"
+    "matomo": ">=6.0.0"
   }
 }

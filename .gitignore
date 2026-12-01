@@ -1,4 +1,8 @@
+# Compose reads local database passwords from this file; never commit them.
 .env
+# Keep deployment-specific edits separate from the tracked Compose example.
+compose.yaml
+# Host-managed plugin downloads are deployment inputs, not image source.
 plugins/
+# Keep optional host-mounted application state and its credentials out of Git.
 state/
-__pycache__/

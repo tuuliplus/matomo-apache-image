@@ -1,10 +1,19 @@
 version: 2
+# Track build tooling without automatically merging dependency changes.
 updates:
+  # Propose updates to commit-pinned third-party workflow actions.
   - package-ecosystem: github-actions
+    # The .github folder is at the repository root.
     directory: /
+    # Batch discovery on a regular cadence rather than requiring manual action-version checks.
     schedule:
+      # Weekly checks limit maintenance noise while keeping tooling updates visible.
       interval: weekly
+  # Propose updates to the official PHP base image referenced by the root Dockerfile.
   - package-ecosystem: docker
+    # The production Dockerfile is at the repository root.
     directory: /
+    # Check base-image references separately from daily image rebuilds.
     schedule:
+      # Weekly proposals cover tag changes; daily builds already pick up mutable-tag fixes.
       interval: weekly

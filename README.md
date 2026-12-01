@@ -1,7 +1,9 @@
 # Matomo Apache image
 
 An image-managed Matomo installation for Docker and Podman, based directly on
-the official `php:8.4-apache-trixie` image. The initial release is **Matomo 6.0.0**.
+the official `php:8.4.28-apache-trixie` image. Here, `trixie` means Debian 13,
+the underlying operating system. PHP's patch version is pinned so upgrades are
+deliberate. The initial release is **Matomo 6.0.0**.
 
 ```text
 ghcr.io/tuuliplus/matomo-apache-image:6.0.0
@@ -20,14 +22,18 @@ MATOMO_DB_PASSWORD=replace-with-a-strong-password
 MARIADB_ROOT_PASSWORD=replace-with-another-strong-password
 ```
 
-Then:
+Copy the example to your own ignored deployment file, then start the services:
 
 ```sh
+cp compose.example.yaml compose.yaml
 mkdir -p plugins
 docker compose up -d
 ```
 
-Open <http://localhost:8080> and complete Matomo's installer. Database settings:
+Open <http://localhost:8080> locally, or `http://your-server:8080` on a remote
+server, and complete Matomo's installer. The example uses Matomo's native
+`MATOMO_DATABASE_*` environment variables to prefill these database settings
+(the password is masked in the form):
 
 | Setting | Value |
 | --- | --- |
@@ -35,13 +41,17 @@ Open <http://localhost:8080> and complete Matomo's installer. Database settings:
 | Database | `matomo` |
 | User | `matomo` |
 | Password | The value of `MATOMO_DB_PASSWORD` |
+| Database engine | `MariaDB` |
 
-The database may take a few seconds to initialize. The Compose example binds
-HTTP only to localhost and does not publish the database port. It is a starting
-point, not a complete production deployment. Put a TLS reverse proxy in front,
-configure trusted hosts and proxy headers for your deployment, restrict access
-to the initial installer, and back up both persistent volumes. Do not expose
-an unfinished installation publicly.
+The database may take a few seconds to initialize. The Compose example publishes
+HTTP on port 8080 on all network interfaces, **including the installer**. Anyone
+who can reach that port can access the unfinished installer. The database port
+is not published. This is a starting point, not a complete production deployment.
+Put a TLS reverse proxy in front, configure trusted hosts and proxy headers for
+your deployment, and back up both persistent volumes.
+
+MariaDB uses the exact version tag `11.4.14` rather than a moving series tag.
+Update that version deliberately when applying database updates.
 
 To build locally instead of pulling from GHCR:
 
@@ -53,6 +63,9 @@ Set the Compose service's `image` to `matomo-apache-image:local`. A specific
 release can be built with `--build-arg MATOMO_VERSION=6.0.0`; the default local
 build stays at the baseline in the Dockerfile, whereas publishing CI resolves
 the latest stable release.
+
+Both build stages use the shared `PHP_IMAGE` build argument in the Dockerfile,
+so changing the base image only requires one edit there.
 
 ## Storage and configuration
 
@@ -81,6 +94,11 @@ using `console config:delete` if you want the common value to take effect.
 There is no custom INI merger, environment-to-config generator, or config
 fragment ordering to maintain.
 
+Only `common.config.ini.php` from the mounted configuration folder is linked
+into Matomo and loaded as common settings. Additional files placed in that
+folder are not automatically linked, loaded or merged. Put custom settings in
+`common.config.ini.php` rather than splitting them across multiple files.
+
 Edit the supplied `config/common.config.ini.php`, keeping its PHP exit header:
 
 ```ini
@@ -88,6 +106,11 @@ Edit the supplied `config/common.config.ini.php`, keeping its PHP exit header:
 [General]
 enable_auto_update = 0
 ```
+
+The image build copies this same file as its default configuration; there is no
+separate image-only copy to maintain. Changes to this file also become baked-in
+defaults when you build an image locally, so do not put deployment secrets in it
+when building an image for distribution.
 
 Mount the **directory**, not individual files. Atomic editor replacements then
 remain visible through the directory mount. Matomo caches settings, so apply
@@ -147,8 +170,9 @@ not exposed by the default access policy.
 
 The image supplies ExtraTools' requested dependencies:
 
-- Debian's `default-mysql-client`, providing MariaDB-compatible `mysql`,
-  `mysqldump`, `mysqladmin` and `mariadb-dump`.
+- Debian's `default-mysql-client`, providing MySQL-compatible clients from
+  MariaDB: `mysql`, `mysqldump`, `mysqladmin` and `mariadb-dump`. These are not
+  Oracle's MySQL client distribution.
 - PHP JSON, which is built into PHP 8 and is verified during the build.
 
 **These dependencies do not make an incompatible plugin compatible.** As
@@ -212,7 +236,8 @@ scheduled command succeeds. There is no bundled cron daemon.
 ## Podman
 
 The image uses ordinary OCI/container features. With a Compose provider
-installed, `podman compose up -d` can use the example. Alternatively, with an
+installed, copy `compose.example.yaml` to `compose.yaml` as above and run
+`podman compose up -d`. Alternatively, with an
 existing database on a Podman network:
 
 ```sh
@@ -235,20 +260,42 @@ directories. Named volumes avoid manual UID mapping for writable state.
 
 ## Default access policy and design choices
 
-- Apache restrictions live in its server configuration with
-  `AllowOverride None`. They work before installation and cannot be weakened by
-  a plugin's `.htaccess` file. Directory listing and HTTP TRACE are disabled.
-- HTTP access to `tmp`, `config`, `core`, `lang`, dotfiles and private state is
-  denied. Library/plugin/misc directories expose only allowed static assets.
-  Only Matomo's root PHP entrypoints and `js/index.php` are executable over HTTP.
-  Public Tag Manager files and logo images have narrowly scoped exceptions.
+- The release archive does not ship most access files: the build runs Matomo's
+  own `ServerFilesGenerator::createHtAccessFiles()` and verifies the generated
+  files before making release code root-owned. Apache honors the upstream rules
+  using the PHP image's inherited `AllowOverride All`, so protection is active before
+  installation without maintaining a second static-asset allowlist.
+- Upstream rules deny access to `config`, `core`, `lang`, and private files in
+  library/plugin/misc directories while preserving Matomo's own exceptions,
+  including its web-cron entrypoint. An additional URL-level deny protects all
+  of `tmp` regardless of access-file changes. The image also blocks dotpaths.
+  Directory listing is disabled
+  by the PHP image and HTTP TRACE by Debian's Apache configuration.
+- Image-specific Apache settings load after Debian's `security.conf` so
+  `ServerTokens Prod` and `ServerSignature Off` take effect. Responses advertise
+  only `Apache`, and Apache-generated error pages omit the server signature.
+- Host-mounted plugins reuse the generated bundled-plugin access file through
+  Apache `Include`, inheriting Apache's `AllowOverride None` outside `/var/www`
+  so plugin-local access files cannot weaken it. Persistent Tag Manager files
+  reuse Matomo's `js/.htaccess` policy through `Include`, with a narrow URL alias
+  outside the release tree. A header correction strips the duplicate
+  `Cache-Control:` prefix generated by Matomo 6.0.0's preview rule; it does
+  nothing when upstream supplies a correctly formatted value.
+  Published Tag Manager JavaScript and JSON files use
+  `Cache-Control: max-age=60, must-revalidate`, limiting browser reuse to one
+  minute before checking for updates. Previews retain Matomo's
+  `private, no-cache, no-store` policy.
+  The logo directory's symlink retains
+  Matomo's `misc/.htaccess` policy: allowed static files are public and PHP
+  files remain denied, without additional logo-specific rules.
 - Matomo code and bundled plugins are root-owned and not writable by PHP.
   Matomo's own `Filechecks::canAutoUpdate()` therefore rejects code updates,
   independently of an operator overriding `enable_auto_update`. Writable state,
   temporary files and generated tracker JavaScript are deliberate exceptions.
 - The official PHP production INI is retained; the small overlay sets Matomo's
-  256 MiB memory limit, hides PHP identification and sizes OPcache. Timestamp
-  validation stays enabled for host-mounted plugins.
+  256 MiB memory limit and hides PHP identification. OPcache uses PHP's defaults,
+  including timestamp validation for host-mounted plugins, rather than redundant
+  overrides that could drift from upstream.
 - Only common PHP extensions (`bcmath`, GD, `mbstring`, `mysqli`, `pdo_mysql`,
   ZIP) are added. JSON and OPcache are supplied by PHP. Optional LDAP, Redis,
   APCu and a compiled GeoIP extension are not installed without a demonstrated
@@ -286,7 +333,8 @@ published under:
 There is no second, untested rebuild between testing and publishing. Daily
 rebuilds also refresh the official PHP base and Debian security packages.
 Pull requests test the pinned baseline and never log in or publish. Third-party
-actions are commit-pinned; Dependabot proposes updates. The publishing token
+actions are commit-pinned so upstream tag changes cannot silently replace the
+code running in a publishing job; Dependabot proposes updates. The publishing token
 needs only package write access, not repository write access.
 
 After pushing this project:
@@ -300,6 +348,59 @@ After pushing this project:
 GitHub schedules can be delayed and are disabled after prolonged inactivity in
 public repositories. Monitor workflow failures and scheduled-run activity.
 The schedule is a polling mechanism, not an immediate upstream webhook.
+
+## Configuration rationale
+
+The Dockerfiles, Apache/PHP/Matomo settings, Compose example, ignore files and
+GitHub configuration contain comments beside each directive or field explaining
+both its purpose and the reason it is present. Comments on section headers also
+explain the scope of the enclosed settings; closing delimiters and continuation
+lines are syntax, not additional configuration. Workflow shell commands are
+explained beside the commands, with multi-line arguments described before the
+command so comments cannot break shell line continuations.
+
+The two Matomo PHP configuration hooks are annotated too. Entrypoint,
+release-selection and test programs are executable code rather than configuration;
+their implementation is not commented line by line.
+
+### JSON test-plugin metadata
+
+JSON does not permit comments, so the fields in
+[`tests/fixtures/ImageTest/plugin.json`](tests/fixtures/ImageTest/plugin.json)
+are documented here instead of adding invalid comments or nonstandard keys:
+
+| Field | Purpose and reason |
+| --- | --- |
+| Top-level object | Supplies the single plugin metadata object Matomo reads during discovery and activation. |
+| `name: "ImageTest"` | Matches the fixture directory and PHP class namespace so the external-plugin activation test discovers the intended plugin. |
+| `version: "1.0.0"` | Gives Matomo a stable fixture version for plugin installation/update bookkeeping; this is not a production plugin release. |
+| `description` | Identifies the fixture as test-only in Matomo's plugin listing, avoiding confusion with a deployable plugin. |
+| `require` | Groups compatibility constraints that Matomo evaluates before activation. |
+| `require.matomo: ">=6.0.0"` | Restricts the fixture to this project's initial Matomo generation while allowing acceptance tests for later stable releases. |
+
+### Removed redundant or unused configuration
+
+- The five OPcache assignments repeated PHP 8.4's built-in defaults:
+  `memory_consumption=128`, `interned_strings_buffer=8`,
+  `max_accelerated_files=10000`, `validate_timestamps=1` and `revalidate_freq=2`.
+  The overlay now inherits them.
+- `WORKDIR /var/www/html` and `EXPOSE 80` repeated the official PHP/Apache base
+  image's metadata. Both remain inherited.
+- The health check's `--interval=30s` and `--retries=3` repeated Docker's
+  defaults. Its non-default timeout and startup grace period remain explicit.
+- The Docker build-context exception for the Dockerfile was unnecessary:
+  builders receive the build definition even when it is excluded from the
+  general-purpose context.
+- The workflow's `cancel-in-progress: false` repeated GitHub Actions' default.
+  The concurrency group still serializes publication.
+- The Python cache ignore pattern had no producer in this non-Python project.
+- The test plugin's PHP 8.2 minimum had no justification in its minimal fixture
+  code. Matomo checks its own PHP requirements; the fixture now declares only
+  the Matomo-version compatibility that this project's tests actually exercise.
+- Saving Matomo's placeholder logo directory under an unused image path had no
+  consumer. The build now removes only its shipped placeholder file and requires
+  the directory to be empty before replacing it with the persistent-state link.
+  Unexpected new upstream contents will fail the build for review.
 
 ## Validation
 
