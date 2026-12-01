@@ -134,7 +134,7 @@ jobs:
         # The test accepts an existing local tag and removes only its own test resources.
         run: sh tests/image.sh matomo-apache-image:test
       # Pin login v3 so registry authentication code cannot change through a mutable action tag.
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         # Never authenticate for a PR or a manually dispatched non-main branch.
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         # Use GHCR's standard GitHub Actions authentication, without storing a separate PAT.
@@ -189,7 +189,7 @@ jobs:
       # Pin Buildx setup v3; imagetools handles multi-platform manifest creation.
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # Authenticate this separate job with the pinned login v3 action.
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         # Use the same short-lived GHCR login model as architecture-image publishing.
         with:
           # Keep publication scoped to GitHub's image registry.
