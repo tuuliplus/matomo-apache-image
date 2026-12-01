@@ -231,12 +231,12 @@ if grep -q "couldn&#039;t write\|couldn't write" "$temporary/response"; then
     echo >&2 "Installer write checks failed"
     exit 1
 fi
-probe de first
+probe en first
 matomo_exec_www_data php /tmp/image-install-test.php
 matomo_exec_www_data php console core:update --yes
 matomo_exec_www_data php console plugin:activate ImageTest
-matomo_exec_www_data php console config:set 'General.default_language="fi"'
-probe fi first
+matomo_exec_www_data php console config:set 'General.default_language="en"'
+probe en first
 compose up -d archiver
 compose exec -T archiver sh -c 'test "$(cat /proc/1/comm)" = cron'
 compose exec -T archiver grep -Fqx \
@@ -264,12 +264,12 @@ if grep -Eiq '(^|[^[:alpha:]])ERROR([^[:alpha:]]|$)|[0-9]+ errors detected' \
     echo >&2 "Matomo status report contains errors"
     exit 1
 fi
-# This test's Finnish locale leaves only its HTTP/SSL and missing-GeoIP advisories.
+# The English locale leaves only HTTP/SSL and missing-GeoIP advisories.
 warning_count="$(grep -Eio '(^|[^[:alpha:]])WARNING([^[:alpha:]]|$)' \
     "$temporary/status-report" | wc -l | tr -d '[:space:]')"
 if [ "$warning_count" -ne 2 ] \
-    || ! grep -Fq 'Pakotettu SSL-yhteys: WARNING' "$temporary/status-report" \
-    || ! grep -Fq 'Geopaikannus: WARNING' "$temporary/status-report"; then
+    || ! grep -Fq 'Forced SSL Connection: WARNING' "$temporary/status-report" \
+    || ! grep -Fq 'Geolocation: WARNING' "$temporary/status-report"; then
     cat "$temporary/status-report" >&2
     echo >&2 "Matomo status report contains unexpected warnings"
     exit 1
@@ -282,7 +282,7 @@ http_status "/matomo.php?idsite=1&rec=1&url=https%3A%2F%2Fexample.invalid%2F" 20
 cp "$root/tests/fixtures/replacement.config.ini.php" "$temporary/config/new.config.ini.php"
 mv "$temporary/config/new.config.ini.php" "$temporary/config/common.config.ini.php"
 matomo_exec_www_data php console core:clear-caches
-probe fi replacement
+probe en replacement
 
 matomo_exec_www_data sh -c '
     printf "window.persisted = true;\n" > /var/lib/matomo/tagmanager/container_image_test.js
@@ -320,7 +320,7 @@ if ! tr -d '\r' < "$temporary/headers" | grep -qix 'X-Image-Second: second-confi
     exit 1
 fi
 compose cp "$root/tests/config.php" matomo:/tmp/image-config-test.php
-probe fi replacement upgraded
+probe en replacement upgraded
 matomo_exec_www_data php console core:update --yes
 matomo_exec_www_data php console custom-matomo-js:update
 cache_control /js/container_image_test.js 'max-age=60, must-revalidate'

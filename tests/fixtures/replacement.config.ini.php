@@ -5,6 +5,6 @@
 ; Preserve image-managed updates while testing a host configuration replacement.
 enable_auto_update = 0
 ; Keep this common value unchanged to verify that the saved local language still wins.
-default_language = de
+default_language = en
 ; The new marker proves the container reads the replacement inode through the directory mount.
 action_title_category_delimiter = "replacement"
