@@ -78,6 +78,7 @@ Only application **state**, not application code, is persistent:
 | `/var/lib/matomo` | Installation config, GeoIP databases, published Tag Manager containers, custom logos | Writable named volume |
 | `/etc/matomo` | Operator-supplied `common.config.ini.php` | Read-only host directory |
 | `/opt/matomo/plugins` | Custom plugin directories | Read-only host directory |
+| `/etc/apache2/custom-conf` | Optional additional Apache configuration | Read-only host directory |
 | `/var/www/html` | Matomo release, bundled plugins and upstream defaults | **Do not mount** |
 | `/var/www/html/tmp` | Caches, sessions, temporary assets and logs | Container-local; do not persist across image upgrades |
 
@@ -133,6 +134,35 @@ The entrypoint initializes and owns **only** `/var/lib/matomo` as `www-data`
 (UID/GID 33). It does not change ownership of the read-only host mounts. Keep
 those readable/traversable by the web-server user. Treat state configuration as
 trusted and secret: it contains database credentials and Matomo's salts.
+
+## Custom Apache configuration
+
+To add Apache settings without replacing the image's configuration, add `.conf`
+files to the included `apache-conf` directory. Its contents other than
+`.gitkeep` are ignored by Git. For example, `apache-conf/custom.conf` could
+contain:
+
+```apache
+Header set X-Content-Type-Options "nosniff"
+```
+
+Uncomment the optional `apache-conf` directory mount in your Compose file, then
+validate and recreate the service:
+
+```sh
+docker compose run --rm --no-deps matomo apache2ctl -t
+docker compose up -d --force-recreate matomo
+```
+
+Apache reads the directory's `.conf` files as server configuration after the
+image's rules; an empty or absent directory is allowed. Files must contain valid
+Apache directives and use modules available in the image. Invalid configuration
+prevents Apache from starting. Recreate the container after edits because Apache
+loads settings at startup. The directory mount keeps replacement files visible
+inside the container. Custom directives are trusted and can override or weaken
+the image's access protections. Do not mount over `zz-matomo.conf` or the whole
+`conf-enabled` directory, as that would hide the image's rules or other enabled
+settings.
 
 ## Custom plugins and ExtraTools
 
@@ -419,8 +449,10 @@ volume. It checks PHP/client availability, installer access, a real MariaDB
 installation and CLI migrations, plugin activation/autoloading, common/local
 configuration precedence, atomic directory-mounted configuration replacement,
 HTTP denies and allowed assets, persistent generated files, and recreation
-with a derivative image containing a new default. It also checks startup
-failures for invalid INI and plugin collisions. The derivative-image check
+with a derivative image containing a new default and directory-mounted Apache
+settings, including an atomic file replacement.
+It also checks startup failures for invalid Apache and INI configuration and
+plugin collisions. The derivative-image check
 tests upgrade storage semantics, not a migration between two real Matomo
 releases; future release builds run the same acceptance tests.
 

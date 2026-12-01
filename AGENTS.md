@@ -4,6 +4,9 @@ These instructions capture the preferences established during this project's
 design and review. See [README.md](README.md) for current usage and validation
 details.
 
+- Update these preferences based on feedback, recording general guidance rather
+  than task-specific implementation details.
+
 ## Keep the design simple and justified
 
 - Prioritize quality, maintainability and understandable design decisions over
@@ -21,6 +24,8 @@ details.
 - Explain why each configuration choice exists, not just what its syntax does.
 - Use practical wording that readers can understand without knowing internal
   mechanisms. Avoid unnecessary jargon.
+- Explain operational issues in terms of their effects, including how they
+  affect production deployments, not just local development.
 - Keep comments accurate. Do not invent hypothetical problems to justify a line,
   and correct explanations that overstate a risk or a requirement.
 - Apply this standard consistently across configuration, scripts and automation.
@@ -44,6 +49,8 @@ details.
 ## Make examples usable and honest
 
 - Favor usable examples rather than imposing unnecessary restrictions.
+- Mount directories rather than individual configuration files. Deployment
+  tools and editors may replace files, leaving a container with the old contents.
 - Explain important consequences and limitations instead of hiding them.
 - Distinguish examples from complete production solutions.
 

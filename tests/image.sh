@@ -30,7 +30,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-mkdir -p "$temporary/config" "$temporary/plugins"
+mkdir -p "$temporary/config" "$temporary/plugins" "$temporary/apache-conf"
 cp "$root/tests/fixtures/common.config.ini.php" "$temporary/config/common.config.ini.php"
 cp -R "$root/tests/fixtures/ImageTest" "$temporary/plugins/"
 # Host plugin access files must not override the image's included upstream policy.
@@ -53,13 +53,15 @@ until "$runtime" exec "$database" healthcheck.sh --connect --innodb_initialized 
 done
 
 start() {
+    start_image="$1"
+    shift
     "$runtime" run -d --platform "$platform" --name "$name" --network "$network" \
         -p 127.0.0.1::80 \
         -e "TEST_DB_HOST=$database" -e "TEST_DB_PASSWORD=$password" \
         -v "$volume:/var/lib/matomo" \
         -v "$temporary/config:/etc/matomo:ro" \
         -v "$temporary/plugins:/opt/matomo/plugins:ro" \
-        "$1" >/dev/null
+        "$@" "$start_image" >/dev/null
     port="$("$runtime" port "$name" 80/tcp | head -n 1 | sed 's/.*://')"
     url="http://127.0.0.1:$port"
     attempt=0
@@ -123,6 +125,10 @@ done
 # tmp is writable, so its URL-level deny must hold even when its native access file is weakened.
 "$runtime" exec --user www-data "$name" sh -c 'printf "Require all granted\n" > /var/www/html/tmp/.htaccess'
 access_policy
+if tr -d '\r' < "$temporary/headers" | grep -qi '^X-Image-Test:'; then
+    echo >&2 "Custom Apache header should not be present without a mount"
+    exit 1
+fi
 "$runtime" cp "$root/tests/config.php" "$name:/tmp/image-config-test.php"
 "$runtime" cp "$root/tests/install.php" "$name:/tmp/image-install-test.php"
 "$runtime" exec "$name" php -r '
@@ -177,8 +183,19 @@ cache_control /js/container_image_test_preview.js 'private, no-cache, no-store'
 
 "$runtime" build --platform "$platform" --build-arg "IMAGE=$image" -t "$upgrade" -f "$root/tests/fixtures/upgrade.Dockerfile" "$root/tests/fixtures"
 "$runtime" rm -f "$name" >/dev/null
-start "$upgrade"
+printf 'Header set X-Image-Test "custom-config"\n' > "$temporary/apache-conf/custom.conf"
+printf 'Header set X-Image-Second "second-config"\n' > "$temporary/apache-conf/second.conf"
+printf 'InvalidApacheDirective on\n' > "$temporary/apache-conf/ignored.txt"
+start "$upgrade" -v "$temporary/apache-conf:/etc/apache2/custom-conf:ro"
 access_policy
+if ! tr -d '\r' < "$temporary/headers" | grep -qix 'X-Image-Test: custom-config'; then
+    echo >&2 "Custom Apache configuration was not applied"
+    exit 1
+fi
+if ! tr -d '\r' < "$temporary/headers" | grep -qix 'X-Image-Second: second-config'; then
+    echo >&2 "Second Apache configuration was not applied"
+    exit 1
+fi
 "$runtime" cp "$root/tests/config.php" "$name:/tmp/image-config-test.php"
 probe fi replacement upgraded
 "$runtime" exec --user www-data "$name" php console core:update --yes
@@ -193,7 +210,29 @@ http_status /misc/user/private.php 403
 "$runtime" exec "$name" test -f /var/lib/matomo/geoip/private.mmdb
 "$runtime" exec "$name" test ! -e /var/www/html/tmp/private.js
 
+printf 'Header set X-Image-Test "replacement"\n' > "$temporary/apache-conf/new.conf"
+mv "$temporary/apache-conf/new.conf" "$temporary/apache-conf/custom.conf"
+"$runtime" restart "$name" >/dev/null
+port="$("$runtime" port "$name" 80/tcp | head -n 1 | sed 's/.*://')"
+url="http://127.0.0.1:$port"
+attempt=0
+until curl -fsS -D "$temporary/headers" -o /dev/null "$url/matomo.js" \
+    && tr -d '\r' < "$temporary/headers" | grep -qix 'X-Image-Test: replacement'; do
+    attempt=$((attempt + 1))
+    [ "$attempt" -lt 30 ] || { echo >&2 "Apache did not load the replacement configuration"; exit 1; }
+    sleep 1
+done
+
 "$runtime" rm -f "$name" >/dev/null
+printf 'InvalidApacheDirective on\n' > "$temporary/apache-conf/custom.conf"
+if "$runtime" run --rm --platform "$platform" \
+    -v "$volume:/var/lib/matomo" \
+    -v "$temporary/apache-conf:/etc/apache2/custom-conf:ro" \
+    "$image" > "$temporary/invalid.log" 2>&1; then
+    echo >&2 "Invalid Apache configuration should fail"
+    exit 1
+fi
+grep -q 'InvalidApacheDirective' "$temporary/invalid.log"
 mkdir "$temporary/plugins/CoreHome"
 if "$runtime" run --rm --platform "$platform" \
     -v "$volume:/var/lib/matomo" \

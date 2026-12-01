@@ -28,6 +28,8 @@ services:
       - ./config:/etc/matomo:ro
       # Load your own plugins without replacing those included in the image.
       - ./plugins:/opt/matomo/plugins:ro
+      # Optional: mount a directory of additional Apache .conf files.
+      # - ./apache-conf:/etc/apache2/custom-conf:ro
     # Restart after a crash or reboot, unless you stopped the service yourself.
     restart: unless-stopped
 

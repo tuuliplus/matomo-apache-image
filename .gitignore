@@ -2,6 +2,11 @@
 .env
 # Keep deployment-specific edits separate from the tracked Compose example.
 compose.yaml
+# Apache configuration is deployment-specific and may contain sensitive settings.
+apache-conf/
+!/apache-conf/
+/apache-conf/*
+!/apache-conf/.gitkeep
 # Host-managed plugin downloads are deployment inputs, not image source.
 plugins/
 !/plugins/

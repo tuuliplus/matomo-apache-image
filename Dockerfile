@@ -160,6 +160,8 @@ RUN set -eux; \
     chown www-data:www-data /var/www/html/matomo.js /var/www/html/piwik.js; \
     # Keep saved data and custom plugins in separate locations so neither hides application code.
     mkdir -p /var/lib/matomo /opt/matomo/plugins; \
+    # Provide an empty directory for optional host-mounted Apache configuration.
+    mkdir -p /etc/apache2/custom-conf; \
     # Keep generated Tag Manager files across upgrades while using the location Matomo expects.
     ln -s /var/lib/matomo/tagmanager /var/www/html/tagmanager; \
     # Remove the empty logo placeholder so the folder can be replaced with a link to saved data.
