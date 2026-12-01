@@ -109,8 +109,8 @@ jobs:
         with:
           # Container builds and tests do not need retained repository credentials.
           persist-credentials: false
-      # Pin Buildx setup v3; the integration test builds a derivative image with the builder.
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Pin Buildx setup; the integration test builds a derivative image with the builder.
+      - uses: &buildx docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       # Label the build step clearly in logs so compilation failures are easy to find.
       - name: Build
         # Supply validated release data and traceable source metadata through the environment.
@@ -133,8 +133,8 @@ jobs:
       - name: Test the image that will be published
         # The test accepts an existing local tag and removes only its own test resources.
         run: sh tests/image.sh matomo-apache-image:test
-      # Pin login v3 so registry authentication code cannot change through a mutable action tag.
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      # Pin login so registry authentication code cannot change through a mutable action tag.
+      - uses: &login docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         # Never authenticate for a PR or a manually dispatched non-main branch.
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         # Use GHCR's standard GitHub Actions authentication, without storing a separate PAT.
@@ -186,10 +186,10 @@ jobs:
       packages: write
     # Assemble a manifest directly from published artifacts instead of rebuilding source.
     steps:
-      # Pin Buildx setup v3; imagetools handles multi-platform manifest creation.
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      # Authenticate this separate job with the pinned login v3 action.
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      # Reuse the pinned Buildx setup for multi-platform manifest creation.
+      - uses: *buildx
+      # Authenticate this separate job with the pinned login action.
+      - uses: *login
         # Use the same short-lived GHCR login model as architecture-image publishing.
         with:
           # Keep publication scoped to GitHub's image registry.
