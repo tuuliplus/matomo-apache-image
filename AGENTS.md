@@ -1,0 +1,56 @@
+# Repository working preferences
+
+These instructions capture the preferences established during this project's
+design and review. See [README.md](README.md) for current usage and validation
+details.
+
+## Keep the design simple and justified
+
+- Prioritize quality, maintainability and understandable design decisions over
+  adding features or settings.
+- Prefer upstream defaults. Do not repeat settings supplied by dependencies
+  without a clear need.
+- Check what upstream actually provides before adding custom behavior. Reuse
+  existing features and policies instead of maintaining duplicates.
+- Prefer built-in capabilities over custom logic.
+- Remove configuration that cannot be justified. Clearly distinguish required
+  behavior from optional hardening; do not present either as the other.
+
+## Explain why in plain language
+
+- Explain why each configuration choice exists, not just what its syntax does.
+- Use practical wording that readers can understand without knowing internal
+  mechanisms. Avoid unnecessary jargon.
+- Keep comments accurate. Do not invent hypothetical problems to justify a line,
+  and correct explanations that overstate a risk or a requirement.
+- Apply this standard consistently across configuration, scripts and automation.
+- Keep documentation consistent with actual behavior. State assumptions and
+  limitations clearly.
+
+## Avoid duplicate definitions and surprising names
+
+- Use consistent, descriptive filenames and avoid unnecessary renaming.
+- Define repeated values and shared configuration once where practical.
+- Use built-in reuse mechanisms rather than custom substitution logic.
+- Make it clear from their names which files are examples.
+
+## Choose versions and automation deliberately
+
+- Prefer explicit release versions so upgrades are intentional.
+- Verify current supported releases rather than guessing version numbers.
+- Balance the strength of version pinning against risk and maintenance effort,
+  and explain the trade-offs.
+
+## Make examples usable and honest
+
+- Favor usable examples rather than imposing unnecessary restrictions.
+- Explain important consequences and limitations instead of hiding them.
+- Distinguish examples from complete production solutions.
+
+## Validate relevant behavior
+
+- Use existing validation appropriate to the change.
+- Test the behavior being promised directly rather than relying on indirect
+  checks or assumptions.
+- For documentation or comment-only changes, keep executable behavior unchanged
+  and use applicable formatting or syntax checks.
