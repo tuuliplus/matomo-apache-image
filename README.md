@@ -96,6 +96,7 @@ Only application **state**, not application code, is persistent:
 | `/etc/matomo` | Operator-supplied `common.config.ini.php` | Read-only host directory |
 | `/opt/matomo/plugins` | Custom plugin directories | Read-only host directory |
 | `/etc/apache2/custom-conf` | Optional additional Apache configuration | Read-only host directory |
+| `/usr/local/etc/php/custom-conf` | Optional additional PHP `.ini` configuration | Read-only host directory |
 | `/var/www/html` | Matomo release, bundled plugins and upstream defaults | **Do not mount** |
 | `/var/www/html/tmp` | Caches, sessions, temporary assets and logs | Container-local; do not persist across image upgrades |
 
@@ -181,6 +182,30 @@ inside the container. Custom directives are trusted and can override or weaken
 the image's access protections. Do not mount over `zz-matomo.conf` or the whole
 `conf-enabled` directory, as that would hide the image's rules or other enabled
 settings.
+
+## Custom PHP configuration
+
+To add PHP settings without replacing the image's `matomo.ini`, add `.ini`
+files to the included `example/php-conf` directory. Its contents other than
+`.gitkeep` are ignored by Git. For example, `php-conf/custom.ini` could contain:
+
+```ini
+memory_limit = 512M
+```
+
+Uncomment the optional `php-conf` directory mount in the example Compose file,
+then recreate the service:
+
+```sh
+docker compose up -d --force-recreate matomo
+docker compose exec matomo php -r 'echo ini_get("memory_limit"), PHP_EOL;'
+```
+
+The directory's regular `.ini` files are copied into PHP's configuration
+directory after the image and Matomo settings are prepared. Recreate the
+container after edits. Invalid or unsupported settings can prevent PHP or
+Apache from starting. Mount the directory, not one file; directories and
+symlinks inside it are rejected.
 
 ## Custom plugins and ExtraTools
 

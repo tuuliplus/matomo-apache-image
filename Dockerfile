@@ -172,6 +172,8 @@ RUN set -eux; \
     mkdir -p /var/lib/matomo /opt/matomo/plugins; \
     # Provide an empty directory for optional host-mounted Apache configuration.
     mkdir -p /etc/apache2/custom-conf; \
+    # Provide an empty directory for optional host-mounted PHP configuration.
+    mkdir -p /usr/local/etc/php/custom-conf; \
     # Keep generated Tag Manager files across upgrades while using the location Matomo expects.
     ln -s /var/lib/matomo/tagmanager /var/www/html/tagmanager; \
     # Remove the empty logo placeholder so the folder can be replaced with a link to saved data.

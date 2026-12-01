@@ -12,7 +12,7 @@ database_password="$(openssl rand -hex 16)"
 root_password="$(openssl rand -hex 16)"
 archive_schedule="17 4 * * 2"
 
-mkdir -p "$temporary/config" "$temporary/plugins" "$temporary/apache-conf"
+mkdir -p "$temporary/config" "$temporary/plugins" "$temporary/apache-conf" "$temporary/php-conf"
 sed \
     -e "s/^MATOMO_DB_PASSWORD=.*/MATOMO_DB_PASSWORD=$database_password/" \
     -e "s/^MARIADB_ROOT_PASSWORD=.*/MARIADB_ROOT_PASSWORD=$root_password/" \
@@ -20,6 +20,7 @@ sed \
     "$root/example/.env.example" > "$temporary/.env"
 cp "$root/tests/fixtures/common.config.ini.php" "$temporary/config/common.config.ini.php"
 cp -R "$root/tests/fixtures/ImageTest" "$temporary/plugins/"
+printf 'memory_limit = 512M\n' > "$temporary/php-conf/custom.ini"
 # Host plugin access files must not override the image's included upstream policy.
 printf 'Require all granted\n' > "$temporary/plugins/ImageTest/.htaccess"
 mkdir "$temporary/plugins/ImageTest/.private"
@@ -35,6 +36,7 @@ write_compose() {
     MATOMO_TEST_CONFIG_DIR="$temporary/config" \
     MATOMO_TEST_PLUGIN_DIR="$temporary/plugins" \
     MATOMO_TEST_APACHE_CONF_DIR="$temporary/apache-conf" \
+    MATOMO_TEST_PHP_CONF_DIR="$temporary/php-conf" \
     awk '
         /^  (matomo|archiver):$/ {
             service = $1
@@ -72,9 +74,14 @@ write_compose() {
             apache_found = 1
             next
         }
+        service == "matomo" && /^      # - \.\/php-conf:\/usr\/local\/etc\/php\/custom-conf:ro$/ {
+            print "      - " ENVIRON["MATOMO_TEST_PHP_CONF_DIR"] ":/usr/local/etc/php/custom-conf:ro"
+            php_conf_found = 1
+            next
+        }
         { print }
         END {
-            if (image_found != 1 || !port_found || config_found != 2 || plugins_found != 2 || !apache_found) {
+            if (image_found != 1 || !port_found || config_found != 2 || plugins_found != 2 || !apache_found || !php_conf_found) {
                 exit 1
             }
         }
@@ -192,6 +199,7 @@ access_policy() {
 }
 
 start "$image"
+matomo_exec php -r 'exit(ini_get("memory_limit") === "512M" ? 0 : 1);'
 matomo_exec cmp /usr/local/share/matomo/misc-user-index.html \
     /var/lib/matomo/misc/user/index.html
 # The archive does not ship these rules; verify build-time generation rather than installer effects.
@@ -346,6 +354,12 @@ if compose run --rm --no-deps matomo > "$temporary/invalid.log" 2>&1; then
     exit 1
 fi
 grep -q 'InvalidApacheDirective' "$temporary/invalid.log"
+printf 'extension = /definitely/missing/matomo-test.so\n' > "$temporary/php-conf/custom.ini"
+if compose run --rm --no-deps matomo true > "$temporary/invalid-php.log" 2>&1; then
+    echo >&2 "Invalid PHP configuration should fail"
+    exit 1
+fi
+rm "$temporary/php-conf/custom.ini"
 mkdir "$temporary/plugins/CoreHome"
 if compose run --rm --no-deps matomo true > "$temporary/invalid.log" 2>&1; then
     echo >&2 "Bundled plugin collision should fail startup"

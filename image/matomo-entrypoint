@@ -38,6 +38,29 @@ elif [ -L /etc/matomo/common.config.ini.php ]; then
     exit 1
 fi
 
+# Load operator PHP settings after the image's production and Matomo configuration.
+if [ -d /usr/local/etc/php/custom-conf ]; then
+    rm -f /usr/local/etc/php/conf.d/zz-matomo-custom-*.ini
+    for ini in /usr/local/etc/php/custom-conf/*.ini; do
+        [ -e "$ini" ] || [ -L "$ini" ] || continue
+        if [ ! -f "$ini" ] || [ -L "$ini" ]; then
+            echo >&2 "Custom PHP configuration must contain regular files, not directories or symlinks: $ini"
+            exit 1
+        fi
+        name="$(basename "$ini")"
+        php_output="$(php -n -c "$ini" -r 'exit(0);' 2>&1)" || {
+            echo >&2 "$php_output"
+            exit 1
+        }
+        if [ -n "$php_output" ]; then
+            echo >&2 "$php_output"
+            exit 1
+        fi
+        cp "$ini" "/usr/local/etc/php/conf.d/zz-matomo-custom-$name"
+    done
+    php -r 'echo "Custom PHP configuration loaded.\n";' >/dev/null
+fi
+
 # Check custom plugins now so unsupported layouts produce a clear startup error.
 for plugin in /opt/matomo/plugins/*; do
     # Allow an empty plugins folder while still checking broken links.
