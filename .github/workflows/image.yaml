@@ -1,7 +1,7 @@
 # Identify image validation/publishing runs in the Actions UI.
 name: Matomo image
 
-# Validate proposed changes and regularly rebuild the current stable release.
+# Validate proposed changes and regularly rebuild the supported stable releases.
 on:
   # Test unmerged contributions without logging into GHCR or publishing images.
   pull_request:
@@ -28,14 +28,14 @@ concurrency:
 
 # Keep release selection, architecture acceptance and multi-platform publication separate.
 jobs:
-  # Resolve one version for both architectures so a mid-run upstream release cannot split them.
+  # Resolve both versions once so a mid-run upstream release cannot split architectures.
   version:
     # Use a fixed runner OS with Node and Git available for checkout/version validation.
     runs-on: ubuntu-24.04
     # Pass validated values to downstream jobs instead of resolving them independently.
     outputs:
-      # Use the step's validated version as the only build-version input.
-      version: ${{ steps.version.outputs.version }}
+      # Use the validated versions and their current-release flag throughout the workflow.
+      versions: ${{ steps.version.outputs.versions }}
       # Share the normalized GHCR repository name with builders and the manifest publisher.
       image: ${{ steps.version.outputs.image }}
     # Reject broken release-selection logic before starting expensive image builds.
@@ -58,22 +58,22 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         # Resolve the selected release and expose it using GitHub's job-output protocol.
         run: |
-          # PRs test the checked-in baseline without depending on the latest upstream release.
+          # PRs test both checked-in baselines without depending on upstream release lookup.
           if [ "$EVENT_NAME" = pull_request ]; then
-            # Parse the default ARG from the production Dockerfile instead of duplicating a version.
-            version="$(node scripts/resolve-version.mjs --baseline)"
+            # The current baseline comes from the Dockerfile; the Matomo 5 baseline is in the resolver.
+            versions="$(node scripts/resolve-version.mjs --all-baselines)"
           else
-            # Publishing follows the latest validated stable release; API failures fail the job.
-            version="$(node scripts/resolve-version.mjs)"
+            # Resolve the current release and newest Matomo 5 release; lookup failures fail the job.
+            versions="$(node scripts/resolve-version.mjs --all)"
           fi
-          # Export the selected version for the job outputs above.
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          # Export the selected releases as a JSON matrix for the jobs below.
+          echo "versions=$versions" >> "$GITHUB_OUTPUT"
           # GHCR requires a lowercase image path; derive it from this repository for fork portability.
           echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
   # Build, exercise and push each architecture independently before creating shared tags.
   test:
-    # Do not build until the single version-selection job has succeeded.
+    # Do not build until version selection has succeeded.
     needs: version
     # This job checks out source and can upload the already-tested architecture image.
     permissions:
@@ -83,12 +83,12 @@ jobs:
       packages: write
     # Run the same acceptance tests on native runners for each supported CPU architecture.
     strategy:
-      # Collect failures from both architectures instead of canceling one when the other fails.
+      # Collect failures from all version/architecture combinations.
       fail-fast: false
-      # Pair architectures with explicit native runners, avoiding emulation in publishing CI.
+      # Test both releases on each architecture's native runner.
       matrix:
-        # Use paired entries rather than a cross-product that could test the wrong architecture.
-        include:
+        version: ${{ fromJSON(needs.version.outputs.versions) }}
+        platform:
           # AMD64 is used by conventional x86-64 servers.
           - arch: amd64
             # The standard Ubuntu runner is native AMD64.
@@ -98,7 +98,7 @@ jobs:
             # Use GitHub's native ARM64 runner so architecture-specific errors are exercised.
             runner: ubuntu-24.04-arm
     # Select the runner paired with this matrix architecture.
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.platform.runner }}
     # Stop stalled package downloads/builds/tests rather than consuming unbounded runner time.
     timeout-minutes: 30
     # Test the locally built image, then push that exact image rather than rebuilding it.
@@ -115,8 +115,8 @@ jobs:
       - name: Build
         # Supply validated release data and traceable source metadata through the environment.
         env:
-          # Both architecture jobs consume the same release selected by the version job.
-          MATOMO_VERSION: ${{ needs.version.outputs.version }}
+          # Each architecture uses the same release selected by the version job.
+          MATOMO_VERSION: ${{ matrix.version.version }}
           # Record the exact packaging commit used by this build in OCI metadata.
           REVISION: ${{ github.sha }}
         # Build once with refreshed base-image layers and retain the result for tests and push.
@@ -154,9 +154,9 @@ jobs:
           # Use the lowercase GHCR path selected once at the start of the workflow.
           IMAGE: ${{ needs.version.outputs.image }}
           # Name the artifact after the exact Matomo release tested.
-          VERSION: ${{ needs.version.outputs.version }}
+          VERSION: ${{ matrix.version.version }}
           # Keep the two architecture images under distinct tags.
-          ARCH: ${{ matrix.arch }}
+          ARCH: ${{ matrix.platform.arch }}
         # Retag and upload the existing tested image without a second build.
         run: |
           # Include run/attempt/architecture to avoid collisions between rebuilds and retries.
@@ -166,12 +166,16 @@ jobs:
           # Upload only after the integration step in this job has succeeded.
           docker push "$tag"
 
-  # Move public multi-platform tags only when every required architecture has passed.
+  # Move public multi-platform tags only when all version/architecture tests have passed.
   publish:
     # Do not publish from PRs or manually selected feature branches.
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    # The matrix job dependency waits for both architecture builds/tests/pushes.
+    # The matrix job dependency waits for all architecture builds/tests/pushes.
     needs: [version, test]
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(needs.version.outputs.versions) }}
     # Manifest assembly needs Docker tooling, not an architecture-specific build runner.
     runs-on: ubuntu-24.04
     # Bound registry operations that may otherwise stall indefinitely.
@@ -201,17 +205,19 @@ jobs:
           # Publish into this repository's normalized GHCR package.
           IMAGE: ${{ needs.version.outputs.image }}
           # Use the exact release that both architecture jobs accepted.
-          VERSION: ${{ needs.version.outputs.version }}
+          VERSION: ${{ matrix.version.version }}
+          # Only the current release may move the latest tag.
+          CURRENT: ${{ matrix.version.current }}
         # Create discoverable version/latest tags and a unique rebuild tag for exact deployments.
         run: |
           # Reconstruct the architecture artifacts' shared run-specific tag prefix.
           build="$VERSION-build-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT"
-          # First tag: unique rebuild; second: current rebuild of this release; third: current stable.
-          # Sources: the exact AMD64 and ARM64 images accepted and pushed by the test matrix.
-          docker buildx imagetools create \
-            --tag "$IMAGE:$build" \
-            --tag "$IMAGE:$VERSION" \
-            --tag "$IMAGE:latest" \
-            "$IMAGE:$build-amd64" "$IMAGE:$build-arm64"
+          # Tag each release and its major series; only the current release receives latest.
+          # Sources are the exact AMD64 and ARM64 images accepted by the test matrix.
+          set -- --tag "$IMAGE:$build" --tag "$IMAGE:$VERSION" --tag "$IMAGE:${VERSION%%.*}"
+          if [ "$CURRENT" = true ]; then
+            set -- "$@" --tag "$IMAGE:latest"
+          fi
+          docker buildx imagetools create "$@" "$IMAGE:$build-amd64" "$IMAGE:$build-arm64"
           # Confirm the registry can read the newly created manifest and print its platforms.
           docker buildx imagetools inspect "$IMAGE:$build"

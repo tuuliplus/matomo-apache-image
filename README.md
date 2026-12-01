@@ -3,10 +3,12 @@
 An image-managed Matomo installation for Docker and Podman, based directly on
 the official `php:8.4.28-apache-trixie` image. Here, `trixie` means Debian 13,
 the underlying operating system. PHP's patch version is pinned so upgrades are
-deliberate. The initial release is **Matomo 6.0.0**.
+deliberate. Images are built for **Matomo 5** and the current stable release
+(initially **Matomo 6.0.0**).
 
 ```text
 ghcr.io/tuuliplus/matomo-apache-image:6.0.0
+ghcr.io/tuuliplus/matomo-apache-image:5
 ```
 
 Images are published after CI passes, not simply because an upstream tag exists.
@@ -79,9 +81,9 @@ docker build --pull -t matomo-apache-image:local .
 ```
 
 Set the Compose service's `image` to `matomo-apache-image:local`. A specific
-release can be built with `--build-arg MATOMO_VERSION=6.0.0`; the default local
-build stays at the baseline in the Dockerfile, whereas publishing CI resolves
-the latest stable release.
+release can be built with `--build-arg MATOMO_VERSION=5.14.3`; the default local
+build stays at the Matomo 6 baseline in the Dockerfile, whereas publishing CI
+resolves both the latest Matomo 5 and current stable releases.
 
 Both build stages use the shared `PHP_IMAGE` build argument in the Dockerfile,
 so changing the base image only requires one edit there.
@@ -253,11 +255,13 @@ The image supplies ExtraTools' requested dependencies:
 **These dependencies do not make an incompatible plugin compatible.** As
 checked on 2026-11-30, ExtraTools' default `5.x-dev` branch declares
 `matomo >=5.14.1,<6.0.0-b1`, excluding Matomo 6.0.0. No Matomo 6 branch was
-available. Use a release explicitly supporting Matomo 6 when upstream provides
-one; this project does not patch its metadata or disable compatibility checks.
+available. Matomo 5 images satisfy that declared Matomo version constraint;
+check the chosen plugin release's other requirements and test it before use.
+Use a release explicitly supporting Matomo 6 when upstream provides one; this
+project does not patch its metadata or disable compatibility checks.
 ExtraTools is intentionally not bundled or automatically downloaded.
 
-For a future compatible ExtraTools release, set
+For a compatible ExtraTools release, set
 `always_load_commands_from_plugin = ExtraTools` in `[General]` of the common
 configuration to expose its installer command before installation. Consult its
 documentation before using `matomo:install`: it can drop the database unless
@@ -396,24 +400,32 @@ database security, TLS, backups and timely updates remain operator responsibilit
 ## Release automation
 
 The GitHub Actions workflow runs on `main` pushes, manual dispatches and daily
-at 04:23 UTC. It resolves Matomo's latest **published stable** GitHub release,
-rejects malformed versions and releases older than the Dockerfile baseline, and
-builds the signed distribution. Lookup failures are errors, not a fallback to
-an outdated release. New major releases are also built, but published only if
-the tests pass; deployment remains your explicit decision.
+at 04:23 UTC. It scans Matomo's published GitHub releases and selects the
+numerically newest stable release and newest stable Matomo 5 release, then builds
+both signed distributions. This keeps a newer Matomo 5 backport from moving
+`latest` backwards. The current-release baseline is in the Dockerfile; the Matomo 5
+baseline (5.14.3) is in the release resolver. Malformed selected versions,
+releases older than their baselines and lookup failures are errors, not a
+fallback to an outdated release. New current major releases are also built, but
+published only if the tests pass; deployment remains your explicit decision.
 
 Both `linux/amd64` and `linux/arm64` are built and integration-tested on native
 GitHub-hosted runners. Each passing image is pushed under its unique
-architecture build tag. Only after **both** pass is a multi-platform manifest
-published under:
+architecture build tag. Only after **all** version/architecture combinations
+pass are multi-platform manifests published under:
 
 - `<version>` (for example `6.0.0`)
+- `<major>` (for example `5` or `6`, refreshed to that series' selected release)
 - `<version>-build-<run>-<attempt>` (unique rebuild)
-- `latest`
+- `latest` (the current stable release only, never the separate Matomo 5 build)
+
+The workflow tracks Matomo 5 and the current release, not every intermediate
+major. When the current release moves to a new major, the former current major
+tag stops receiving updates.
 
 There is no second, untested rebuild between testing and publishing. Daily
 rebuilds also refresh the official PHP base and Debian security packages.
-Pull requests test the pinned baseline and never log in or publish. Third-party
+Pull requests test both pinned baselines and never log in or publish. Third-party
 actions are commit-pinned so upstream tag changes cannot silently replace the
 code running in a publishing job; Dependabot proposes updates. The publishing token
 needs only package write access, not repository write access.
@@ -457,7 +469,7 @@ are documented here instead of adding invalid comments or nonstandard keys:
 | `version: "1.0.0"` | Gives Matomo a stable fixture version for plugin installation/update bookkeeping; this is not a production plugin release. |
 | `description` | Identifies the fixture as test-only in Matomo's plugin listing, avoiding confusion with a deployable plugin. |
 | `require` | Groups compatibility constraints that Matomo evaluates before activation. |
-| `require.matomo: ">=6.0.0"` | Restricts the fixture to this project's initial Matomo generation while allowing acceptance tests for later stable releases. |
+| `require.matomo: ">=5.14.3,<7.0.0-b1"` | Explicitly allows both supported major versions; Matomo otherwise infers an upper bound from the minimum. |
 
 ### Removed redundant or unused configuration
 
@@ -489,6 +501,8 @@ are documented here instead of adding invalid comments or nonstandard keys:
 node --test tests/resolve-version.test.mjs
 docker build --pull -t matomo-apache-image:test .
 sh tests/image.sh matomo-apache-image:test
+docker build --pull --build-arg MATOMO_VERSION=5.14.3 -t matomo-apache-image:test-5 .
+sh tests/image.sh matomo-apache-image:test-5
 # On a Podman host:
 CONTAINER_RUNTIME=podman sh tests/image.sh matomo-apache-image:test
 ```

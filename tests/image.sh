@@ -236,7 +236,7 @@ matomo_exec_www_data php /tmp/image-install-test.php
 matomo_exec_www_data php console core:update --yes
 matomo_exec_www_data php console plugin:activate ImageTest
 matomo_exec_www_data php console config:set 'General.default_language="en"'
-probe en first
+probe en first active
 compose up -d archiver
 compose exec -T archiver sh -c 'test "$(cat /proc/1/comm)" = cron'
 compose exec -T archiver grep -Fqx \

@@ -3,6 +3,6 @@
   "version": "1.0.0",
   "description": "Container integration test fixture",
   "require": {
-    "matomo": ">=6.0.0"
+    "matomo": ">=5.14.3,<7.0.0-b1"
   }
 }
