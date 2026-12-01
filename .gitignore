@@ -1,16 +1,9 @@
-# Compose reads local database passwords from this file; never commit them.
-.env
-# Keep deployment-specific edits separate from the tracked Compose example.
-compose.yaml
-# Apache configuration is deployment-specific and may contain sensitive settings.
-apache-conf/
-!/apache-conf/
-/apache-conf/*
-!/apache-conf/.gitkeep
-# Host-managed plugin downloads are deployment inputs, not image source.
-plugins/
-!/plugins/
-/plugins/*
-!/plugins/.gitkeep
-# Keep optional host-mounted application state and its credentials out of Git.
-state/
+# Keep example deployment secrets and files separate from source and image build inputs.
+example/.env
+example/compose.yaml
+example/apache-conf/*
+!example/apache-conf/.gitkeep
+example/php-conf/*
+!example/php-conf/.gitkeep
+example/plugins/*
+!example/plugins/.gitkeep

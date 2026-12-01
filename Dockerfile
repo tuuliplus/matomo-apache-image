@@ -120,7 +120,7 @@ COPY --from=matomo-source /release/misc/user/index.html /usr/local/share/matomo/
 # Include the license so people receiving the image can see the terms for its custom files.
 COPY LICENSE /usr/local/share/matomo/LICENSE.image
 # Share defaults with the editable host example instead of maintaining two configuration files.
-COPY config/common.config.ini.php /etc/matomo/common.config.ini.php
+COPY example/config/common.config.ini.php /etc/matomo/common.config.ini.php
 # Apply Matomo-specific PHP settings without replacing PHP's production defaults.
 COPY image/matomo.ini /usr/local/etc/php/conf.d/matomo.ini
 # Apply the access rules before anyone can reach the web installer.

@@ -17,7 +17,7 @@ sed \
     -e "s/^MATOMO_DB_PASSWORD=.*/MATOMO_DB_PASSWORD=$database_password/" \
     -e "s/^MARIADB_ROOT_PASSWORD=.*/MARIADB_ROOT_PASSWORD=$root_password/" \
     -e "s/^MATOMO_ARCHIVE_SCHEDULE=.*/MATOMO_ARCHIVE_SCHEDULE=$archive_schedule/" \
-    "$root/.env.example" > "$temporary/.env"
+    "$root/example/.env.example" > "$temporary/.env"
 cp "$root/tests/fixtures/common.config.ini.php" "$temporary/config/common.config.ini.php"
 cp -R "$root/tests/fixtures/ImageTest" "$temporary/plugins/"
 # Host plugin access files must not override the image's included upstream policy.
@@ -78,7 +78,7 @@ write_compose() {
                 exit 1
             }
         }
-    ' "$root/compose.example.yaml" > "$temporary/compose.yaml" || {
+    ' "$root/example/compose.example.yaml" > "$temporary/compose.yaml" || {
         echo >&2 "Could not apply test settings to the Compose example"
         return 1
     }

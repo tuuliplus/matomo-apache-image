@@ -28,10 +28,11 @@ the same tests with Podman.
 
 ## Quick start
 
-Copy [.env.example](./.env.example) and replace the password placeholders with
+Copy [example/.env.example](./example/.env.example) and replace the password placeholders with
 two different, strong passwords:
 
 ```sh
+cd example
 cp .env.example .env
 ```
 
@@ -468,7 +469,7 @@ CONTAINER_RUNTIME=podman sh tests/image.sh matomo-apache-image:test
 ```
 
 The integration test creates and removes its own containers, network and state
-volume using the services in `compose.example.yaml` and an isolated Compose
+volume using the services in `example/compose.example.yaml` and an isolated Compose
 project. It generates a temporary Compose copy for the test image, mounts and
 ephemeral port, leaving the example unchanged. It checks PHP/client
 availability, installer access, a real MariaDB

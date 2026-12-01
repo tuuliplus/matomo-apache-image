@@ -3,8 +3,9 @@
 # Ship the packaging license with the image.
 !LICENSE
 # Include only the shared default configuration, not other local configuration or secrets.
-!config/
-!config/common.config.ini.php
+!example/
+!example/config/
+!example/config/common.config.ini.php
 # Re-include the parent directory so the following recursive exception can include its files.
 !image/
 # Include runtime configuration and the entrypoint copied by the Dockerfile.
