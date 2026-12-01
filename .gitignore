@@ -4,5 +4,8 @@
 compose.yaml
 # Host-managed plugin downloads are deployment inputs, not image source.
 plugins/
+!/plugins/
+/plugins/*
+!/plugins/.gitkeep
 # Keep optional host-mounted application state and its credentials out of Git.
 state/

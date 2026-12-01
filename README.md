@@ -26,9 +26,11 @@ Copy the example to your own ignored deployment file, then start the services:
 
 ```sh
 cp compose.example.yaml compose.yaml
-mkdir -p plugins
 docker compose up -d
 ```
+
+The included `plugins/` directory is ready for custom plugins; its contents
+other than `.gitkeep` are ignored by Git.
 
 Open <http://localhost:8080> locally, or `http://your-server:8080` on a remote
 server, and complete Matomo's installer. The example uses Matomo's native
