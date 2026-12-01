@@ -447,10 +447,11 @@ CONTAINER_RUNTIME=podman sh tests/image.sh matomo-apache-image:test
 The integration test creates and removes its own containers, network and state
 volume. It checks PHP/client availability, installer access, a real MariaDB
 installation and CLI migrations, plugin activation/autoloading, common/local
-configuration precedence, atomic directory-mounted configuration replacement,
-HTTP denies and allowed assets, persistent generated files, and recreation
-with a derivative image containing a new default and directory-mounted Apache
-settings, including an atomic file replacement.
+configuration precedence, a Matomo status report with no errors, atomic
+directory-mounted configuration replacement, HTTP denies and allowed assets,
+persistent generated files, and recreation with a derivative image containing
+a new default and directory-mounted Apache settings, including an atomic file
+replacement.
 It also checks startup failures for invalid Apache and INI configuration and
 plugin collisions. The derivative-image check
 tests upgrade storage semantics, not a migration between two real Matomo

@@ -151,6 +151,18 @@ probe de first
 "$runtime" exec --user www-data "$name" php console plugin:activate ImageTest
 "$runtime" exec --user www-data "$name" php console config:set 'General.default_language="fi"'
 probe fi first
+if ! "$runtime" exec --user www-data "$name" php console diagnostics:run \
+    > "$temporary/status-report" 2>&1; then
+    cat "$temporary/status-report" >&2
+    echo >&2 "Matomo status report failed"
+    exit 1
+fi
+if grep -Eiq '(^|[^[:alpha:]])ERROR([^[:alpha:]]|$)|[0-9]+ errors detected' \
+    "$temporary/status-report"; then
+    cat "$temporary/status-report" >&2
+    echo >&2 "Matomo status report contains errors"
+    exit 1
+fi
 
 "$runtime" cp "$root/tests/fixtures/ImageTest/asset.js" "$name:/var/www/html/tmp/private.js"
 access_policy
