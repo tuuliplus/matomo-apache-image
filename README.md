@@ -307,7 +307,11 @@ The Compose example includes an `archiver` service that runs Matomo's archive
 command as `www-data` using the required `MATOMO_ARCHIVE_SCHEDULE` from `.env`.
 The example schedule is five minutes past each hour; use a five-field cron
 schedule such as `*/15 * * * *` to run every 15 minutes. The service shares the web
-container's state, configuration and custom plugins. Browser-triggered
+container's state, configuration and custom plugins. Schedules use the container's
+timezone (UTC by default). Output and errors from each run appear in
+`docker compose logs archiver`; no output is expected before the first run.
+Cron opens the container log as root, then runs Matomo as `www-data`.
+Browser-triggered
 archiving is disabled by the baked-in common configuration, so keep a scheduled
 archiver enabled. For deployments without the example service, schedule the
 command separately:
