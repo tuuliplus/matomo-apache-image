@@ -65,7 +65,7 @@ docker compose up -d --pull always
 The included `plugins/` directory is ready for custom plugins; its contents
 other than `.gitkeep` are ignored by Git.
 
-Open <http://localhost:8080> locally, or `http://your-server:8080` on a remote
+Open <http://localhost> locally, or `http://your-server` on a remote
 server, and complete Matomo's installer. The example uses Matomo's native
 `MATOMO_DATABASE_*` environment variables to prefill these database settings
 (the password is masked in the form):
@@ -83,11 +83,14 @@ for the archiver status. With the example schedule, the next run starts within
 five minutes; earlier runs may have failed before installation was complete.
 
 The database may take a few seconds to initialize. The Compose example publishes
-HTTP on port 8080 on all network interfaces, **including the installer**. Anyone
-who can reach that port can access the unfinished installer. The database port
-is not published. This is a starting point, not a complete production deployment.
-Put a TLS reverse proxy in front, configure trusted hosts and proxy headers for
-your deployment, and back up both persistent volumes.
+HTTP on port 80 on all network interfaces, **including the installer**. Anyone
+who can reach that port can access the unfinished installer. Using the same port
+inside and outside the container lets Matomo reach itself at `localhost` for its
+System Check. Other hostnames and reverse proxies must also be reachable from the
+container. The database port is not published. This is a starting point, not a
+complete production deployment. Put a TLS reverse proxy in front, configure
+trusted hosts and proxy headers for your deployment, and back up both persistent
+volumes.
 
 MariaDB uses the exact version tag `11.4.14` rather than a moving series tag.
 Update that version deliberately when applying database updates.
@@ -359,7 +362,7 @@ docker compose up -d --force-recreate archiver
 ```
 
 If you blocked public traffic, restore it after verification. Otherwise, the
-example's published port 8080 accepts requests as soon as Matomo starts. No
+example's published port 80 accepts requests as soon as Matomo starts. No
 separate traffic block is needed while Matomo is stopped. If the migration
 fails, leave Matomo and archiving stopped and follow Matomo's recovery guidance.
 
