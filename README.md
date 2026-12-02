@@ -1,4 +1,4 @@
-# Matomo Apache image
+# Matomo Apache Image
 
 An image-managed Matomo installation for Docker and Podman, based directly on
 the official `php:8.4.28-apache-trixie` image. Here, `trixie` means Debian 13,
@@ -15,20 +15,33 @@ Images are published after CI passes, not simply because an upstream tag exists.
 The publishing workflow must first be pushed to `main`; the registry is not
 populated by a local build.
 
+## Contents
+
+- [Requirements](#requirements)
+- [Quick Start](#quick-start)
+- [Building Locally](#building-locally)
+- [Configuration and Storage](#configuration-and-storage)
+  - [Custom Apache Configuration](#custom-apache-configuration)
+  - [Custom PHP Configuration](#custom-php-configuration)
+  - [Custom Plugins and ExtraTools](#custom-plugins-and-extratools)
+- [Updating Matomo](#updating-matomo)
+- [Scheduled Archiving](#scheduled-archiving)
+- [Podman](#podman)
+- [Validation](#validation)
+- [Default Access Policy and Design Choices](#default-access-policy-and-design-choices)
+- [Release Automation](#release-automation)
+- [Configuration Rationale](#configuration-rationale)
+- [Upstream References and Licenses](#upstream-references-and-licenses)
+
 ## Requirements
 
 To run the image, install Docker Engine or Podman. Compose is required if you
-want to use the example stack or run the integration tests:
+want to use the example stack:
 
 - Docker: Docker Compose v2, invoked as `docker compose`.
 - Podman: a compatible Compose provider for `podman compose`.
 
-The integration tests also require `sh`, the selected runtime's Compose command
-and image build support, plus `curl` and `openssl`. Build the test image first
-as shown in [Validation](#validation). Set `CONTAINER_RUNTIME=podman` to run
-the same tests with Podman.
-
-## Quick start
+## Quick Start
 
 Copy [example/.env.example](./example/.env.example) and replace the password placeholders with
 two different, strong passwords:
@@ -38,8 +51,9 @@ cd example
 cp .env.example .env
 ```
 
-The example `.env` sets the required `MATOMO_ARCHIVE_SCHEDULE` to five minutes
-past each hour. Change it there to use another supported cron schedule.
+The example `.env` sets the required `MATOMO_ARCHIVE_SCHEDULE` to every five
+minutes. Change it there to use another supported cron schedule; production
+deployments may prefer a less frequent schedule to reduce load.
 
 Copy the example to your own ignored deployment file, then start the services:
 
@@ -64,6 +78,10 @@ server, and complete Matomo's installer. The example uses Matomo's native
 | Password | The value of `MATOMO_DB_PASSWORD` |
 | Database engine | `MariaDB` |
 
+After completing the installer, check **Matomo → Diagnostic → System Check**
+for the archiver status. With the example schedule, the next run starts within
+five minutes; earlier runs may have failed before installation was complete.
+
 The database may take a few seconds to initialize. The Compose example publishes
 HTTP on port 8080 on all network interfaces, **including the installer**. Anyone
 who can reach that port can access the unfinished installer. The database port
@@ -73,6 +91,8 @@ your deployment, and back up both persistent volumes.
 
 MariaDB uses the exact version tag `11.4.14` rather than a moving series tag.
 Update that version deliberately when applying database updates.
+
+## Building Locally
 
 To build locally instead of pulling from GHCR:
 
@@ -88,7 +108,7 @@ resolves both the latest Matomo 5 and current stable releases.
 Both build stages use the shared `PHP_IMAGE` build argument in the Dockerfile,
 so changing the base image only requires one edit there.
 
-## Storage and configuration
+## Configuration and Storage
 
 Only application **state**, not application code, is persistent:
 
@@ -136,27 +156,29 @@ The image has its own default configuration in
 starts with the same settings but is independent: editing it does not change
 the image or include deployment settings in the build.
 
-Mount the **directory**, not individual files. Atomic editor replacements then
-remain visible through the directory mount. Matomo caches settings, so apply
-changes by recreating the service:
+Mount the **directory**, not individual files, so the container sees updated
+config when an editor or deployment tool replaces a file. This is especially
+important in production, where deployments commonly replace files rather than
+edit them in place. Matomo can pick up common configuration changes on
+subsequent requests, so recreating the container is not normally required just
+to apply them. A restart can be useful if a long-running process retains loaded
+settings or PHP OPcache is configured not to revalidate changed files:
 
 ```sh
 docker compose up -d --force-recreate matomo
-docker compose exec --user www-data matomo php console custom-matomo-js:update
 ```
 
 `compose up -d` alone does not necessarily recreate an unchanged service when
-only a host file's contents change. File mounts can additionally retain the old
-inode; directory mounts avoid that separate problem. An empty `/etc/matomo`
-directory is supported and falls back to upstream defaults. Invalid common INI
-and conflicting custom plugins fail startup explicitly.
+only a host file's contents change. An empty `/etc/matomo` directory is
+supported and falls back to upstream defaults. Invalid common INI and
+conflicting custom plugins fail startup explicitly.
 
 The entrypoint initializes and owns **only** `/var/lib/matomo` as `www-data`
 (UID/GID 33). It does not change ownership of the read-only host mounts. Keep
 those readable/traversable by the web-server user. Treat state configuration as
 trusted and secret: it contains database credentials and Matomo's salts.
 
-## Custom Apache configuration
+## Custom Apache Configuration
 
 To add Apache settings without replacing the image's configuration, add `.conf`
 files to the included `apache-conf` directory. Its contents other than
@@ -185,7 +207,7 @@ the image's access protections. Do not mount over `zz-matomo.conf` or the whole
 `conf-enabled` directory, as that would hide the image's rules or other enabled
 settings.
 
-## Custom PHP configuration
+## Custom PHP Configuration
 
 To add PHP settings without replacing the image's `matomo.ini`, add `.ini`
 files to the included `example/php-conf` directory. Its contents other than
@@ -209,7 +231,7 @@ container after edits. Invalid or unsupported settings can prevent PHP or
 Apache from starting. Mount the directory, not one file; directories and
 symlinks inside it are rejected.
 
-## Custom plugins and ExtraTools
+## Custom Plugins
 
 Use this layout on the host:
 
@@ -236,14 +258,19 @@ docker compose exec --user www-data matomo php console plugin:activate AnotherPl
 docker compose exec --user www-data matomo php console custom-matomo-js:update
 ```
 
-Keep plugin releases pinned on the host. Recreate the service and run
-`core:update --yes` plus `custom-matomo-js:update` after replacing an activated
-plugin. Deactivate a plugin before removing its directory. Some plugins assume
-they are under `/plugins/` or need extra extensions; check compatibility with
-external plugin directories. Direct PHP endpoints inside plugin directories are
-not exposed by the default access policy.
+The second command regenerates `matomo.js` to include plugin tracker JavaScript;
+it is not a configuration reload. Use it when plugin tracker code needs
+regenerating, such as after changing a plugin's `tracker.js`.
 
-### ExtraTools compatibility warning
+Keep plugin releases pinned on the host. Recreate the service and run
+`core:update --yes` after replacing an activated plugin. Run
+`custom-matomo-js:update` if that plugin's `tracker.js` changed. Deactivate a
+plugin before removing its directory. Some plugins assume they are under
+`/plugins/` or need extra extensions; check compatibility with external plugin
+directories. Direct PHP endpoints inside plugin directories are not exposed by
+the default access policy.
+
+### ExtraTools Compatibility
 
 The image supplies ExtraTools' requested dependencies:
 
@@ -252,28 +279,20 @@ The image supplies ExtraTools' requested dependencies:
   Oracle's MySQL client distribution.
 - PHP JSON, which is built into PHP 8 and is verified during the build.
 
-**These dependencies do not make an incompatible plugin compatible.** As
-checked on 2026-11-30, ExtraTools' default `5.x-dev` branch declares
-`matomo >=5.14.1,<6.0.0-b1`, excluding Matomo 6.0.0. No Matomo 6 branch was
-available. Matomo 5 images satisfy that declared Matomo version constraint;
-check the chosen plugin release's other requirements and test it before use.
-Use a release explicitly supporting Matomo 6 when upstream provides one; this
-project does not patch its metadata or disable compatibility checks.
-ExtraTools is intentionally not bundled or automatically downloaded.
-
-For a compatible ExtraTools release, set
-`always_load_commands_from_plugin = ExtraTools` in `[General]` of the common
-configuration to expose its installer command before installation. Consult its
-documentation before using `matomo:install`: it can drop the database unless
-`--do-not-drop-db` is supplied.
+ExtraTools is currently not available for Matomo 6. Check its upstream
+documentation for current compatibility and requirements before using it.
 
 ## Updating Matomo
 
-Update by replacing the image, **not** by downloading code in Matomo's web UI.
-Version tags are refreshed when PHP/Debian packages are rebuilt or image fixes
-are published, even when the Matomo version stays the same. Use an image digest
-or the unique `<version>-build-<run>-<attempt>` tag for an exact deployment.
-Avoid `latest` in production if updates must be reviewed.
+The image's default configuration disables Matomo's web-UI code updater
+(`enable_auto_update = 0` in
+[`image/common.config.ini.php`](./image/common.config.ini.php)). Update Matomo
+by replacing the image. For routine deployments, specify a Matomo version tag,
+such as `ghcr.io/tuuliplus/matomo-apache-image:5.14.3`. Image tags can be
+refreshed when PHP/Debian packages are rebuilt or image fixes are published,
+even when the Matomo version stays the same. Avoid `latest` in production if
+updates must be reviewed. For digest pinning, see the note at the end of this
+section.
 
 Compose normally reuses locally cached images for versioned tags, so
 `docker compose up -d` alone does not fetch a newer build of the same tag.
@@ -282,26 +301,62 @@ for same-version image refreshes, or explicitly pull before recreating services
 as shown below. Compose recreates containers whose image changed; persistent
 volumes are preserved.
 
-1. Check Matomo and custom-plugin release notes and compatibility.
-2. Back up the database and `/var/lib/matomo`.
-3. Stop public traffic and all archivers/other replicas.
-4. Set the desired image tag or digest in Compose and pull it.
-5. Recreate the Matomo container behind the traffic block.
-6. Run the database migration **once**, then regenerate the tracker:
+For general release planning, maintenance-window, database-backup, and
+migration guidance, follow Matomo's [upgrade guide](https://matomo.org/faq/on-premise/how-to-upgrade-matomo-to-the-latest-release/)
+and [Docker deployment guide](https://matomo.org/faq/how-to-install/install-matomo-with-docker/).
+The steps below cover this image's Compose services and persistent state.
+
+1. Choose a compatible Matomo and custom-plugin release, then set the image
+   tag or digest in `x-matomo-image`.
+2. Validate the Compose file and pull the image before the maintenance window:
 
 ```sh
-docker compose pull matomo
-docker compose up -d --force-recreate matomo
-docker compose exec --user www-data matomo php console core:update --yes
-docker compose exec --user www-data matomo php console custom-matomo-js:update
+docker compose config -q
+docker compose pull matomo archiver
 ```
 
-Verify the application before restoring traffic. The entrypoint deliberately
-does not migrate databases: startup races, large migrations and failures should
-not be hidden behind a web-server start. A schema update in the web UI is
-distinct from a code download, but the CLI is recommended for deployments.
-Rolling back the image alone may not undo schema changes; restore a matching
-database backup if necessary.
+3. Stop Matomo and the archiver, including any other Matomo replicas and
+   archivers. Optionally block public traffic at your proxy or firewall if
+   you want to finish tracker regeneration and verification before accepting
+   requests after Matomo restarts. For the example Compose stack:
+
+```sh
+docker compose stop matomo archiver
+```
+
+4. Back up the database and this image's `/var/lib/matomo` state volume while
+   Matomo is stopped. Store backups separately and protect them because they
+   contain sensitive data.
+
+5. Run the database migration **once** in a one-off container using the pulled
+   image. This keeps the web service stopped while migrating, without starting
+   Apache or publishing a web port. The image does not run database migrations
+   at startup:
+
+```sh
+docker compose run --rm --no-deps --user www-data matomo php console core:update --yes
+```
+
+6. Start Matomo with the new image, regenerate the tracker, and check the
+   service:
+
+```sh
+docker compose up -d --force-recreate matomo
+docker compose exec --user www-data matomo php console custom-matomo-js:update
+docker compose ps matomo
+docker compose logs --tail=100 matomo
+```
+
+After verifying Matomo, restart the archiver:
+
+```sh
+docker compose up -d --force-recreate archiver
+```
+
+If you blocked public traffic, restore it after verification. Otherwise, the
+example's published port 8080 accepts requests as soon as Matomo starts. No
+separate traffic block is needed while Matomo is stopped. If the migration
+fails, leave Matomo and archiving stopped and follow Matomo's recovery guidance.
 
 The two generated tracker files, `matomo.js` and `piwik.js`, are writable by
 Matomo so plugin tracker extensions work. They start from the new release's
@@ -311,18 +366,28 @@ Manager files survive recreation. Tag Manager retains its standard `/js/`
 public URLs; a dedicated storage directory and Apache alias separate generated
 containers from the upstream JavaScript shipped in each release.
 
+**Optional digest pinning:** To pin exact image contents, run
+`docker buildx imagetools inspect ghcr.io/tuuliplus/matomo-apache-image:5.14.3`.
+Use its reported digest in Compose instead of the tag, for example
+`ghcr.io/tuuliplus/matomo-apache-image@sha256:<digest-from-inspect>`. Replace
+the placeholder with the full digest; unlike a tag, the digest does not move
+when an image is rebuilt.
+
+## Scheduled Archiving
+
+This image disables browser-triggered archiving by default
+(`enable_browser_archiving_triggering = 0`), so keep a scheduled archiver
+enabled to generate reports.
+
 The Compose example includes an `archiver` service that runs Matomo's archive
 command as `www-data` using the required `MATOMO_ARCHIVE_SCHEDULE` from `.env`.
-The example schedule is five minutes past each hour; use a five-field cron
-schedule such as `*/15 * * * *` to run every 15 minutes. The service shares the web
+The example schedule runs every five minutes; use a five-field cron schedule such
+as `*/15 * * * *` to run every 15 minutes. The service shares the web
 container's state, configuration and custom plugins. Schedules use the container's
 timezone (UTC by default). Output and errors from each run appear in
 `docker compose logs archiver`; no output is expected before the first run.
 Cron opens the container log as root, then runs Matomo as `www-data`.
-Browser-triggered
-archiving is disabled by the baked-in common configuration, so keep a scheduled
-archiver enabled. For deployments without the example service, schedule the
-command separately:
+For deployments without the example service, schedule the command separately:
 
 ```sh
 docker compose exec --user www-data matomo php console core:archive --url=https://analytics.example.com/
@@ -334,18 +399,7 @@ Ensure the scheduled command succeeds before relying on archived reports.
 
 The image uses ordinary OCI/container features. With a Compose provider
 installed, copy `compose.example.yaml` to `compose.yaml` as above and run
-`podman compose up -d`. Alternatively, with an
-existing database on a Podman network:
-
-```sh
-podman volume create matomo-state
-podman run -d --name matomo --network your-database-network \
-  -p 127.0.0.1:8080:80 \
-  -v matomo-state:/var/lib/matomo \
-  -v "$PWD/config:/etc/matomo:ro,Z" \
-  -v "$PWD/plugins:/opt/matomo/plugins:ro,Z" \
-  ghcr.io/tuuliplus/matomo-apache-image:6.0.0
-```
+`podman compose up -d`.
 
 Rootless Podman is supported using its normal user namespace: container root
 is not host root. Do not override the container user on the first start; the
@@ -355,7 +409,42 @@ container; use `:z` when intentionally sharing directories with other
 containers. Relabel only dedicated deployment directories, not broad host
 directories. Named volumes avoid manual UID mapping for writable state.
 
-## Default access policy and design choices
+## Validation
+
+Run the unit tests with Node.js. The image integration tests require `sh`,
+Docker or Podman with image-build support, a compatible Compose command, `curl`
+and `openssl`. For Podman, build the test image with Podman before running the
+integration test.
+
+```sh
+node --test tests/resolve-version.test.mjs tests/workflow.test.mjs
+docker build --pull -t matomo-apache-image:test .
+sh tests/image.sh matomo-apache-image:test
+docker build --pull --build-arg MATOMO_VERSION=5.14.3 -t matomo-apache-image:test-5 .
+sh tests/image.sh matomo-apache-image:test-5
+# On a Podman host:
+podman build --pull -t matomo-apache-image:test .
+CONTAINER_RUNTIME=podman sh tests/image.sh matomo-apache-image:test
+```
+
+The integration test creates and removes its own containers, network and state
+volume using the services in `example/compose.example.yaml` and an isolated Compose
+project. It generates a temporary Compose copy for the test image, mounts and
+ephemeral port, leaving the example unchanged. It checks PHP/client
+availability, installer access, a real MariaDB
+installation and CLI migrations, plugin activation/autoloading, common/local
+configuration precedence, a Matomo status report with no errors, atomic
+directory-mounted configuration replacement, HTTP denies and allowed assets,
+persistent generated files, and recreation with a derivative image containing
+a new default and directory-mounted Apache settings, including an atomic file
+replacement. The tests require Docker Compose; for Podman, `podman compose`
+must have a compatible Compose provider installed.
+It also checks startup failures for invalid Apache and INI configuration and
+plugin collisions. The derivative-image check
+tests upgrade storage semantics, not a migration between two real Matomo
+releases; future release builds run the same acceptance tests.
+
+## Default Access Policy and Design Choices
 
 - The release archive does not ship most access files: the build runs Matomo's
   own `ServerFilesGenerator::createHtAccessFiles()` and verifies the generated
@@ -409,7 +498,7 @@ These are filesystem and HTTP-access protections, not a guarantee against every
 vulnerability. Mounted PHP plugins are trusted executable code. Host access,
 database security, TLS, backups and timely updates remain operator responsibilities.
 
-## Release automation
+## Release Automation
 
 The GitHub Actions workflow checks pull requests and `main` pushes for relevant
 changes. Changes to the Dockerfile, image files, build context rules, license,
@@ -444,19 +533,23 @@ major. When the current release moves to a new major, the former current major
 tag stops receiving updates.
 
 There is no second, untested rebuild between testing and publishing. Daily
-rebuilds also refresh the official PHP base and Debian security packages.
+rebuilds pull the latest official PHP base image available under the pinned tag
+and install current Debian packages requested by the build; they do not upgrade
+every package already in the base image.
 Publication is skipped if newer image changes have reached `main` while the
 build was running.
 Pull requests with image changes test both pinned baselines and never log in or
 publish. Test-only runs require the repository's `5` and `latest` packages to
 be publicly pullable. Third-party actions are commit-pinned so upstream tag
 changes cannot silently replace the code running in a publishing job; Dependabot
-proposes updates. The publishing token
-needs only package write access, not repository write access.
+proposes updates. The publishing job requests package write access, not
+repository write access.
 
 After pushing this project:
 
-1. Enable GitHub Actions and permit its `GITHUB_TOKEN` to write packages.
+1. GitHub Actions and package management for `GITHUB_TOKEN` are enabled by
+   default. Check that repository or organization policy has not restricted
+   them; the publishing job requests `packages: write`.
 2. Run the workflow on `main` (or let the push trigger it).
 3. Set the new GHCR package's visibility to **Public** in the package settings;
    GHCR packages can initially be private even for a public repository.
@@ -466,7 +559,7 @@ GitHub schedules can be delayed and are disabled after prolonged inactivity in
 public repositories. Monitor workflow failures and scheduled-run activity.
 The schedule is a polling mechanism, not an immediate upstream webhook.
 
-## Configuration rationale
+## Configuration Rationale
 
 The Dockerfiles, Apache/PHP/Matomo settings, Compose example, ignore files and
 GitHub configuration contain comments beside each directive or field explaining
@@ -480,7 +573,7 @@ The two Matomo PHP configuration hooks are annotated too. Entrypoint,
 release-selection and test programs are executable code rather than configuration;
 their implementation is not commented line by line.
 
-### JSON test-plugin metadata
+### JSON Test-Plugin Metadata
 
 JSON does not permit comments, so the fields in
 [`tests/fixtures/ImageTest/plugin.json`](tests/fixtures/ImageTest/plugin.json)
@@ -495,60 +588,7 @@ are documented here instead of adding invalid comments or nonstandard keys:
 | `require` | Groups compatibility constraints that Matomo evaluates before activation. |
 | `require.matomo: ">=5.14.3,<7.0.0-b1"` | Explicitly allows both supported major versions; Matomo otherwise infers an upper bound from the minimum. |
 
-### Removed redundant or unused configuration
-
-- The five OPcache assignments repeated PHP 8.4's built-in defaults:
-  `memory_consumption=128`, `interned_strings_buffer=8`,
-  `max_accelerated_files=10000`, `validate_timestamps=1` and `revalidate_freq=2`.
-  The overlay now inherits them.
-- `WORKDIR /var/www/html` and `EXPOSE 80` repeated the official PHP/Apache base
-  image's metadata. Both remain inherited.
-- The health check's `--interval=30s` and `--retries=3` repeated Docker's
-  defaults. Its non-default timeout and startup grace period remain explicit.
-- The Docker build-context exception for the Dockerfile was unnecessary:
-  builders receive the build definition even when it is excluded from the
-  general-purpose context.
-- The workflow's `cancel-in-progress: false` repeated GitHub Actions' default.
-  The concurrency group still serializes publication.
-- The Python cache ignore pattern had no producer in this non-Python project.
-- The test plugin's PHP 8.2 minimum had no justification in its minimal fixture
-  code. Matomo checks its own PHP requirements; the fixture now declares only
-  the Matomo-version compatibility that this project's tests actually exercise.
-- Saving Matomo's placeholder logo directory under an unused image path had no
-  consumer. The build now removes only its shipped placeholder file and requires
-  the directory to be empty before replacing it with the persistent-state link.
-  Unexpected new upstream contents will fail the build for review.
-
-## Validation
-
-```sh
-node --test tests/resolve-version.test.mjs tests/workflow.test.mjs
-docker build --pull -t matomo-apache-image:test .
-sh tests/image.sh matomo-apache-image:test
-docker build --pull --build-arg MATOMO_VERSION=5.14.3 -t matomo-apache-image:test-5 .
-sh tests/image.sh matomo-apache-image:test-5
-# On a Podman host:
-CONTAINER_RUNTIME=podman sh tests/image.sh matomo-apache-image:test
-```
-
-The integration test creates and removes its own containers, network and state
-volume using the services in `example/compose.example.yaml` and an isolated Compose
-project. It generates a temporary Compose copy for the test image, mounts and
-ephemeral port, leaving the example unchanged. It checks PHP/client
-availability, installer access, a real MariaDB
-installation and CLI migrations, plugin activation/autoloading, common/local
-configuration precedence, a Matomo status report with no errors, atomic
-directory-mounted configuration replacement, HTTP denies and allowed assets,
-persistent generated files, and recreation with a derivative image containing
-a new default and directory-mounted Apache settings, including an atomic file
-replacement. The tests require Docker Compose; for Podman, `podman compose`
-must have a compatible Compose provider installed.
-It also checks startup failures for invalid Apache and INI configuration and
-plugin collisions. The derivative-image check
-tests upgrade storage semantics, not a migration between two real Matomo
-releases; future release builds run the same acceptance tests.
-
-## Upstream references and licenses
+## Upstream References and Licenses
 
 - [Official Matomo Apache Dockerfile](https://github.com/matomo-org/docker/blob/master/apache/Dockerfile):
   PHP baseline, extensions and signature verification.
@@ -557,7 +597,6 @@ releases; future release builds run the same acceptance tests.
 - [Native external plugin directories](https://github.com/matomo-org/matomo/blob/6.0.0/core/Plugin/Manager.php).
 - [Matomo's generated access restrictions](https://github.com/matomo-org/matomo/blob/6.0.0/plugins/Installation/ServerFilesGenerator.php).
 - [ExtraTools requirements](https://github.com/Digitalist-Open-Cloud/Matomo-Plugin-ExtraTools)
-  and [checked compatibility declaration](https://github.com/Digitalist-Open-Cloud/Matomo-Plugin-ExtraTools/blob/06b0050b56d8323143856955f0a2e41b85d5613c/plugin.json).
 
 Matomo is GPL-3.0-or-later; its distribution licenses are retained in the image.
 PHP, Apache, Debian packages and other bundled dependencies retain their own
