@@ -178,6 +178,11 @@ The entrypoint initializes and owns **only** `/var/lib/matomo` as `www-data`
 those readable/traversable by the web-server user. Treat state configuration as
 trusted and secret: it contains database credentials and Matomo's salts.
 
+Matomo console commands started as root switch to `www-data` before Matomo
+loads, including when using `docker compose exec`. Both `console` and
+`php console` work. Commands already started as another non-root user keep
+that user. Other PHP scripts do not switch users.
+
 ## Custom Apache Configuration
 
 To add Apache settings without replacing the image's configuration, add `.conf`
@@ -254,8 +259,8 @@ plugins are rejected to avoid ambiguous mount targets.
 Mounting a plugin does not activate it. For a compatible plugin:
 
 ```sh
-docker compose exec --user www-data matomo php console plugin:activate AnotherPlugin
-docker compose exec --user www-data matomo php console custom-matomo-js:update
+docker compose exec matomo console plugin:activate AnotherPlugin
+docker compose exec matomo console custom-matomo-js:update
 ```
 
 The second command regenerates `matomo.js` to include plugin tracker JavaScript;
@@ -334,7 +339,7 @@ docker compose stop matomo archiver
    at startup:
 
 ```sh
-docker compose run --rm --no-deps --user www-data matomo php console core:update --yes
+docker compose run --rm --no-deps matomo console core:update --yes
 ```
 
 6. Start Matomo with the new image, regenerate the tracker, and check the
@@ -342,7 +347,7 @@ docker compose run --rm --no-deps --user www-data matomo php console core:update
 
 ```sh
 docker compose up -d --force-recreate matomo
-docker compose exec --user www-data matomo php console custom-matomo-js:update
+docker compose exec matomo console custom-matomo-js:update
 docker compose ps matomo
 docker compose logs --tail=100 matomo
 ```
@@ -390,7 +395,7 @@ Cron opens the container log as root, then runs Matomo as `www-data`.
 For deployments without the example service, schedule the command separately:
 
 ```sh
-docker compose exec --user www-data matomo php console core:archive --url=https://analytics.example.com/
+docker compose exec matomo console core:archive --url=https://analytics.example.com/
 ```
 
 Ensure the scheduled command succeeds before relying on archived reports.

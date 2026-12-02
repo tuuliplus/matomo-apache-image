@@ -101,7 +101,7 @@ RUN set -eux; \
     # Enable the header controls needed to stop browsers caching Tag Manager previews.
     a2enmod headers; \
     # Fail the build if a required PHP feature is missing after compilation and cleanup.
-    php -r 'foreach (["bcmath", "gd", "mbstring", "mysqli", "pdo_mysql", "zip", "json"] as $extension) { if (!extension_loaded($extension)) { throw new RuntimeException("Missing extension: " . $extension); } }'
+    php -r 'foreach (["bcmath", "gd", "mbstring", "mysqli", "pdo_mysql", "zip", "json", "posix"] as $extension) { if (!extension_loaded($extension)) { throw new RuntimeException("Missing extension: " . $extension); } }'
 
 # Keep Matomo's code in the image so replacing the image also replaces the application.
 COPY --from=matomo-source /release/ /var/www/html/
@@ -174,6 +174,8 @@ RUN set -eux; \
     mkdir -p /etc/apache2/custom-conf; \
     # Provide an empty directory for optional host-mounted PHP configuration.
     mkdir -p /usr/local/etc/php/custom-conf; \
+    # Make the upstream console available by name without changing its application path.
+    ln -s /var/www/html/console /usr/local/bin/console; \
     # Keep generated Tag Manager files across upgrades while using the location Matomo expects.
     ln -s /var/lib/matomo/tagmanager /var/www/html/tagmanager; \
     # Remove the empty logo placeholder so the folder can be replaced with a link to saved data.
