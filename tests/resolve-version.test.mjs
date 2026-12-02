@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { getSeriesReleases, selectCurrentRelease, selectRelease, selectSeriesRelease } from '../scripts/resolve-version.mjs';
+import { getSeriesReleases, selectCurrentRelease, selectRelease, selectSeriesRelease } from '../image/resolve-version.mjs';
 
 const release = (tag_name) => ({ tag_name, draft: false, prerelease: false });
 
