@@ -45,7 +45,7 @@ Copy the example to your own ignored deployment file, then start the services:
 
 ```sh
 cp compose.example.yaml compose.yaml
-docker compose up -d
+docker compose up -d --pull always
 ```
 
 The included `plugins/` directory is ready for custom plugins; its contents
@@ -131,10 +131,10 @@ enable_auto_update = 0
 enable_browser_archiving_triggering = 0
 ```
 
-The image build copies this same file as its default configuration; there is no
-separate image-only copy to maintain. Changes to this file also become baked-in
-defaults when you build an image locally, so do not put deployment secrets in it
-when building an image for distribution.
+The image has its own default configuration in
+[`image/common.config.ini.php`](./image/common.config.ini.php). The example
+starts with the same settings but is independent: editing it does not change
+the image or include deployment settings in the build.
 
 Mount the **directory**, not individual files. Atomic editor replacements then
 remain visible through the directory mount. Matomo caches settings, so apply
@@ -270,9 +270,17 @@ documentation before using `matomo:install`: it can drop the database unless
 ## Updating Matomo
 
 Update by replacing the image, **not** by downloading code in Matomo's web UI.
-Version tags are refreshed when PHP/Debian packages are rebuilt; use an image
-digest or the unique `<version>-build-<run>-<attempt>` tag for an exact deployment.
+Version tags are refreshed when PHP/Debian packages are rebuilt or image fixes
+are published, even when the Matomo version stays the same. Use an image digest
+or the unique `<version>-build-<run>-<attempt>` tag for an exact deployment.
 Avoid `latest` in production if updates must be reviewed.
+
+Compose normally reuses locally cached images for versioned tags, so
+`docker compose up -d` alone does not fetch a newer build of the same tag.
+Always pull when applying updates: use `docker compose up -d --pull always`
+for same-version image refreshes, or explicitly pull before recreating services
+as shown below. Compose recreates containers whose image changed; persistent
+volumes are preserved.
 
 1. Check Matomo and custom-plugin release notes and compatibility.
 2. Back up the database and `/var/lib/matomo`.
@@ -403,11 +411,19 @@ database security, TLS, backups and timely updates remain operator responsibilit
 
 ## Release automation
 
-The GitHub Actions workflow runs on `main` pushes, manual dispatches and daily
-at 04:23 UTC. It scans Matomo's published GitHub releases and selects the
-numerically newest stable release and newest stable Matomo 5 release, then builds
-both signed distributions. This keeps a newer Matomo 5 backport from moving
-`latest` backwards. The current-release baseline is in the Dockerfile; the Matomo 5
+The GitHub Actions workflow checks pull requests and `main` pushes for relevant
+changes. Changes to the Dockerfile, image files, build context rules, license,
+or workflow build and test images; a push to `main` publishes them. Test or
+example changes run the tests against the published `5` and `latest` images,
+without building or publishing replacement images. The integration test still
+builds a temporary derivative image to check upgrade behavior. Unrelated changes,
+such as README edits, do not run the image tests or publish images.
+
+Manual dispatches and the daily run at 04:23 UTC always rebuild. For those runs
+and image-changing pushes, the workflow selects the numerically newest stable
+release and newest stable Matomo 5 release from Matomo's published GitHub
+releases, then builds both signed distributions. This keeps a newer Matomo 5
+backport from moving `latest` backwards. The current-release baseline is in the Dockerfile; the Matomo 5
 baseline (5.14.3) is in the release resolver. Malformed selected versions,
 releases older than their baselines and lookup failures are errors, not a
 fallback to an outdated release. New current major releases are also built, but
@@ -429,9 +445,13 @@ tag stops receiving updates.
 
 There is no second, untested rebuild between testing and publishing. Daily
 rebuilds also refresh the official PHP base and Debian security packages.
-Pull requests test both pinned baselines and never log in or publish. Third-party
-actions are commit-pinned so upstream tag changes cannot silently replace the
-code running in a publishing job; Dependabot proposes updates. The publishing token
+Publication is skipped if newer image changes have reached `main` while the
+build was running.
+Pull requests with image changes test both pinned baselines and never log in or
+publish. Test-only runs require the repository's `5` and `latest` packages to
+be publicly pullable. Third-party actions are commit-pinned so upstream tag
+changes cannot silently replace the code running in a publishing job; Dependabot
+proposes updates. The publishing token
 needs only package write access, not repository write access.
 
 After pushing this project:
@@ -502,7 +522,7 @@ are documented here instead of adding invalid comments or nonstandard keys:
 ## Validation
 
 ```sh
-node --test tests/resolve-version.test.mjs
+node --test tests/resolve-version.test.mjs tests/workflow.test.mjs
 docker build --pull -t matomo-apache-image:test .
 sh tests/image.sh matomo-apache-image:test
 docker build --pull --build-arg MATOMO_VERSION=5.14.3 -t matomo-apache-image:test-5 .
