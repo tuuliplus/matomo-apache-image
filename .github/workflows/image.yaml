@@ -3,7 +3,7 @@ name: Matomo image
 
 # Validate proposed changes and regularly rebuild the supported stable releases.
 on:
-  # Test unmerged contributions without logging into GHCR or publishing images.
+  # Test unmerged contributions without publishing images.
   pull_request:
   # Publish code/configuration changes only after they reach the production branch.
   push:
@@ -96,7 +96,7 @@ jobs:
     permissions:
       # Allow source checkout without granting repository writes.
       contents: read
-      # GHCR requires package writes; login/push steps below are restricted to main, never PRs.
+      # GHCR requires package reads for private pulls and writes for main-only publishing.
       packages: write
     # Run the same acceptance tests on native runners for each supported CPU architecture.
     strategy:
@@ -147,6 +147,13 @@ jobs:
             --build-arg "MATOMO_VERSION=$MATOMO_VERSION" \
             --label "org.opencontainers.image.revision=$REVISION" \
             -t matomo-apache-image:test .
+      # Authenticate private image pulls and main-branch publishing with the workflow token.
+      - uses: &login docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: needs.changes.outputs.build != 'true' || (github.event_name != 'pull_request' && github.ref == 'refs/heads/main')
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       # Test-only changes exercise the published images instead of creating replacements.
       - name: Pull published image
         if: needs.changes.outputs.build != 'true'
@@ -165,21 +172,9 @@ jobs:
       - name: Test the image
         # The test accepts an existing local tag and removes only its own test resources.
         run: sh tests/image.sh matomo-apache-image:test
-      # Pin login so registry authentication code cannot change through a mutable action tag.
-      - uses: &login docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        # Never authenticate for a PR or a manually dispatched non-main branch.
-        if: needs.changes.outputs.build == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        # Use GHCR's standard GitHub Actions authentication, without storing a separate PAT.
-        with:
-          # Authenticate only to the registry that hosts this project's public images.
-          registry: ghcr.io
-          # GHCR associates this login with the actor whose workflow is running.
-          username: ${{ github.actor }}
-          # The short-lived token is limited by this job's permissions block.
-          password: ${{ secrets.GITHUB_TOKEN }}
       # Publish the accepted per-architecture artifact for the final manifest job.
       - name: Push tested architecture image
-        # Apply the same branch/PR boundary as registry login.
+        # Publish only image-changing runs on main, never PRs or test-only runs.
         if: needs.changes.outputs.build == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         # Pass registry and tag components as data, not executable shell interpolation.
         env:

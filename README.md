@@ -539,8 +539,11 @@ every package already in the base image.
 Publication is skipped if newer image changes have reached `main` while the
 build was running.
 Pull requests with image changes test both pinned baselines and never log in or
-publish. Test-only runs require the repository's `5` and `latest` packages to
-be publicly pullable. Third-party actions are commit-pinned so upstream tag
+publish. Test-only runs authenticate to GHCR with `GITHUB_TOKEN` before pulling
+the repository's `5` and `latest` images, so those packages can remain private
+when the repository has Actions access to them. Fork pull requests may lack
+access to private packages.
+Third-party actions are commit-pinned so upstream tag
 changes cannot silently replace the code running in a publishing job; Dependabot
 proposes updates. The publishing job requests package write access, not
 repository write access.
@@ -551,9 +554,11 @@ After pushing this project:
    default. Check that repository or organization policy has not restricted
    them; the publishing job requests `packages: write`.
 2. Run the workflow on `main` (or let the push trigger it).
-3. Set the new GHCR package's visibility to **Public** in the package settings;
-   GHCR packages can initially be private even for a public repository.
-4. Verify an anonymous pull of `ghcr.io/tuuliplus/matomo-apache-image:6.0.0`.
+3. If anonymous pulls are needed, set the new GHCR package's visibility to
+   **Public** in the package settings; GHCR packages can initially be private
+   even for a public repository. CI does not require public visibility.
+4. Verify a pull of `ghcr.io/tuuliplus/matomo-apache-image:6.0.0`, authenticating
+   to GHCR first if the package remains private.
 
 GitHub schedules can be delayed and are disabled after prolonged inactivity in
 public repositories. Monitor workflow failures and scheduled-run activity.

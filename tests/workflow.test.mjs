@@ -8,6 +8,23 @@ import test from 'node:test';
 
 const script = fileURLToPath(new URL('../.github/scripts/image-changes.sh', import.meta.url));
 
+test('published image pulls authenticate with the workflow token before pulling', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/image.yaml', import.meta.url), 'utf8');
+  const testJob = workflow.split('\n  test:\n')[1].split('\n  publish:\n')[0];
+  const steps = testJob.split('\n      - ');
+  const pullIndex = steps.findIndex((step) => step.startsWith('name: Pull published image\n'));
+  const loginIndex = steps.findIndex((step) => step.startsWith('uses: &login docker/login-action@'));
+  assert.ok(loginIndex > 0 && loginIndex < pullIndex, 'GHCR login must precede the published image pull');
+  const login = steps[loginIndex];
+  assert.match(login, /if: needs\.changes\.outputs\.build != 'true' \|\| \(github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/main'\)/);
+  assert.match(login, /registry: ghcr\.io/);
+  assert.match(login, /username: \$\{\{ github\.actor \}\}/);
+  assert.match(login, /password: \$\{\{ secrets\.GITHUB_TOKEN \}\}/);
+  assert.match(testJob, /packages: write/);
+  const push = steps.find((step) => step.startsWith('name: Push tested architecture image\n'));
+  assert.match(push, /if: needs\.changes\.outputs\.build == 'true' && github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/main'/);
+});
+
 test('change detection distinguishes image, test, example and unrelated changes', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'matomo-workflow-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
