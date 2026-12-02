@@ -54,7 +54,7 @@ write_compose() {
             print
             next
         }
-        service == "matomo" && /^      - "8080:80"$/ {
+        service == "matomo" && /^      - "80:80"$/ {
             print "      - \"127.0.0.1::80\""
             port_found = 1
             next
