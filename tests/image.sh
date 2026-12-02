@@ -10,7 +10,7 @@ name="matomo-image-test-$(date +%s)-$$"
 upgrade="$name:upgrade"
 database_password="$(openssl rand -hex 16)"
 root_password="$(openssl rand -hex 16)"
-archive_schedule="17 4 * * 2"
+archive_schedule="* * * * *"
 
 mkdir -p "$temporary/config" "$temporary/plugins" "$temporary/apache-conf" "$temporary/php-conf"
 sed \
@@ -240,8 +240,22 @@ probe en first active
 compose up -d archiver
 compose exec -T archiver sh -c 'test "$(cat /proc/1/comm)" = cron'
 compose exec -T archiver grep -Fqx \
-    "$archive_schedule www-data /usr/local/bin/matomo-archive >> /proc/1/fd/1 2>&1" \
+    "$archive_schedule root /usr/sbin/runuser -u www-data -- /usr/local/bin/matomo-archive >> /proc/1/fd/1 2>&1" \
     /etc/cron.d/matomo-archive
+attempt=0
+while :; do
+    compose logs --no-color archiver > "$temporary/archiver.log"
+    if grep -q 'done: .*no error' "$temporary/archiver.log"; then
+        break
+    fi
+    attempt=$((attempt + 1))
+    [ "$attempt" -lt 45 ] || {
+        cat "$temporary/archiver.log" >&2
+        echo >&2 "Scheduled archiving did not succeed or its output did not reach container logs"
+        exit 1
+    }
+    sleep 2
+done
 compose exec -T --user www-data archiver env PATH=/usr/bin:/bin \
     /usr/local/bin/matomo-archive --force-idsites=1
 if MATOMO_ARCHIVE_SCHEDULE="99 * * * *" \
