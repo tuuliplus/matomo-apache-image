@@ -235,6 +235,33 @@ probe en first
 matomo_exec_www_data php /tmp/image-install-test.php
 matomo_exec_www_data php console core:update --yes
 matomo_exec_www_data php console plugin:activate ImageTest
+matomo_exec php console image-test:identity /var/lib/matomo/php-console-identity
+matomo_exec console image-test:identity "/var/lib/matomo/path console identity"
+compose run --rm --no-deps matomo console image-test:identity /var/lib/matomo/run-console-identity
+matomo_exec_www_data console image-test:identity /var/lib/matomo/nonroot-console-identity
+groups="$(matomo_exec id -G www-data | tr ' ' ',')"
+for identity in php-console-identity "path console identity" run-console-identity nonroot-console-identity; do
+    matomo_exec sh -c 'test "$(cat "$1")" = "33:33:$2" && test "$(stat -c "%u:%g" "$1")" = "33:33"' \
+        sh "/var/lib/matomo/$identity" "$groups"
+done
+matomo_exec php -r 'exit(posix_geteuid() === 0 ? 0 : 1);'
+"$runtime" run --rm --user 65534:65534 --entrypoint php "$image" -r \
+    '$_SERVER["SCRIPT_FILENAME"] = "/var/www/html/console"; require "/var/www/html/bootstrap.php"; exit(posix_geteuid() === 65534 ? 0 : 1);'
+if matomo_exec console no-such-command > "$temporary/console-error.log" 2>&1; then
+    echo >&2 "Invalid console commands should fail"
+    exit 1
+fi
+if matomo_exec php -d disable_functions=posix_setuid console --version > "$temporary/console-error.log" 2>&1; then
+    echo >&2 "Console should fail when privilege dropping is unavailable"
+    exit 1
+fi
+grep -q 'Matomo console requires the PHP POSIX function posix_setuid' "$temporary/console-error.log"
+if "$runtime" run --rm --cap-drop SETUID --entrypoint php "$image" console --version \
+    > "$temporary/console-error.log" 2>&1; then
+    echo >&2 "Console should fail when it cannot drop root privileges"
+    exit 1
+fi
+grep -q 'Could not run the Matomo console as www-data' "$temporary/console-error.log"
 matomo_exec_www_data php console config:set 'General.default_language="en"'
 probe en first active
 compose up -d archiver
