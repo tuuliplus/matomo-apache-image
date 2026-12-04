@@ -30,7 +30,7 @@ changed() {
     fi
 }
 
-if changed Dockerfile .dockerignore LICENSE image/ .github/workflows/image.yaml .github/scripts/image-changes.sh; then
+if changed Dockerfile .dockerignore LICENSE image/ image-version .github/workflows/image.yaml .github/scripts/; then
     printf 'build=true\ntest=true\n' >> "$GITHUB_OUTPUT"
 elif changed tests/ example/; then
     printf 'build=false\ntest=true\n' >> "$GITHUB_OUTPUT"
