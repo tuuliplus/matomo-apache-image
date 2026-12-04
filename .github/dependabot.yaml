@@ -13,7 +13,7 @@ updates:
   - package-ecosystem: docker
     # The production Dockerfile is at the repository root.
     directory: /
-    # Check base-image references separately from daily image rebuilds.
+    # Check base-image references separately from daily Matomo release checks.
     schedule:
-      # Weekly proposals cover tag changes; daily builds already pick up mutable-tag fixes.
+      # Propose PHP base-image updates for deliberate review.
       interval: weekly

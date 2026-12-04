@@ -1,7 +1,7 @@
 # Identify image validation/publishing runs in the Actions UI.
 name: Matomo image
 
-# Validate proposed changes and regularly rebuild the supported stable releases.
+# Validate proposed changes and check daily for new Matomo releases.
 on:
   # Test unmerged contributions without publishing images.
   pull_request:
@@ -13,10 +13,15 @@ on:
   schedule:
     # Run daily at 04:23 UTC, away from the busiest top-of-hour scheduling window.
     - cron: "23 4 * * *"
-  # Allow maintainers to retry publishing or request a rebuild without changing source.
+  # Allow maintainers to retry a release check without replacing published releases.
   workflow_dispatch:
 
-# Start with read-only repository access; grant package writes only to jobs that publish.
+# Only one main-branch release can check and publish tags at a time.
+concurrency:
+  group: matomo-image-${{ github.event_name == 'pull_request' && github.ref || 'release' }}
+  cancel-in-progress: false
+
+# Start with read-only repository access; grant package access to release jobs.
 permissions:
   # Checkout and release-version lookup do not need repository write access.
   contents: read
@@ -41,17 +46,30 @@ jobs:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.sha }}
         run: sh .github/scripts/image-changes.sh
+      - name: Check image version
+        if: steps.changes.outputs.test == 'true'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: node .github/scripts/check-image-version.mjs
 
   # Resolve both versions once so a mid-run upstream release cannot split architectures.
   version:
     needs: changes
     if: needs.changes.outputs.test == 'true'
+    permissions:
+      contents: read
+      packages: write
     # Use a fixed runner OS with Node and Git available for checkout/version validation.
     runs-on: ubuntu-24.04
     # Pass validated values to downstream jobs instead of resolving them independently.
     outputs:
       # Use the validated versions and their current-release flag throughout the workflow.
       versions: ${{ steps.version.outputs.versions }}
+      build_versions: ${{ steps.version.outputs.build_versions }}
+      has_build: ${{ steps.version.outputs.has_build }}
+      image_version: ${{ steps.version.outputs.image_version }}
       # Share the normalized GHCR repository name with builders and the manifest publisher.
       image: ${{ steps.version.outputs.image }}
     # Reject broken release-selection logic before starting expensive image builds.
@@ -73,10 +91,11 @@ jobs:
           # Let the shell choose deterministic PR validation versus current stable publication.
           EVENT_NAME: ${{ github.event_name }}
           BUILD_IMAGE: ${{ needs.changes.outputs.build }}
+          PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
         # Resolve the selected release and expose it using GitHub's job-output protocol.
         run: |
-          # PR builds and test-only runs do not need an upstream release lookup.
-          if [ "$EVENT_NAME" = pull_request ] || [ "$BUILD_IMAGE" = false ]; then
+          # Image-changing PRs test deterministic baselines; published-image tests follow current majors.
+          if [ "$EVENT_NAME" = pull_request ] && [ "$BUILD_IMAGE" = true ]; then
             # The current baseline comes from the Dockerfile; the Matomo 5 baseline is in the resolver.
             versions="$(node image/resolve-version.mjs --all-baselines)"
           else
@@ -85,6 +104,19 @@ jobs:
           fi
           # Export the selected releases as a JSON matrix for the jobs below.
           echo "versions=$versions" >> "$GITHUB_OUTPUT"
+          image_version="$(node .github/scripts/image-release.mjs version)"
+          echo "image_version=$image_version" >> "$GITHUB_OUTPUT"
+          if [ "$BUILD_IMAGE" = true ] && [ "$PUBLISH" = true ]; then
+            build_versions="$(VERSIONS="$versions" node .github/scripts/image-release.mjs plan)"
+          else
+            build_versions="$versions"
+          fi
+          echo "build_versions=$build_versions" >> "$GITHUB_OUTPUT"
+          if [ "$build_versions" = '[]' ]; then
+            echo 'has_build=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'has_build=true' >> "$GITHUB_OUTPUT"
+          fi
           # GHCR requires a lowercase image path; derive it from this repository for fork portability.
           echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
@@ -92,6 +124,7 @@ jobs:
   test:
     # Do not build until version selection has succeeded.
     needs: [changes, version]
+    if: needs.version.outputs.has_build == 'true'
     # This job checks out source and can upload the already-tested architecture image.
     permissions:
       # Allow source checkout without granting repository writes.
@@ -104,7 +137,7 @@ jobs:
       fail-fast: false
       # Test both releases on each architecture's native runner.
       matrix:
-        version: ${{ fromJSON(needs.version.outputs.versions) }}
+        version: ${{ fromJSON(needs.version.outputs.build_versions) }}
         platform:
           # AMD64 is used by conventional x86-64 servers.
           - arch: amd64
@@ -139,7 +172,7 @@ jobs:
           REVISION: ${{ github.sha }}
         # Build once with refreshed base-image layers and retain the result for tests and push.
         run: |
-          # Refresh the PHP/Debian base so daily builds include available upstream security fixes.
+          # Refresh the pinned PHP tag and install current Debian packages for this new release.
           # --build-arg selects the resolved Matomo release instead of the local-build baseline.
           # --label records the packaging commit for image-to-source traceability.
           # -t supplies the local name consumed by the test and push steps; "." is the build context.
@@ -159,13 +192,15 @@ jobs:
         if: needs.changes.outputs.build != 'true'
         env:
           IMAGE: ${{ needs.version.outputs.image }}
-          CURRENT: ${{ matrix.version.current }}
+          VERSION: ${{ matrix.version.version }}
+          IMAGE_VERSION: ${{ needs.version.outputs.image_version }}
         run: |
-          if [ "$CURRENT" = true ]; then
-            tag=latest
-          else
-            tag=5
+          # Before 1.0, use the image minor line as its compatibility boundary.
+          line="${IMAGE_VERSION%%.*}"
+          if [ "$line" = 0 ]; then
+            line="${IMAGE_VERSION%.*}"
           fi
+          tag="matomo-${VERSION%%.*}-image-$line"
           docker pull "$IMAGE:$tag"
           docker tag "$IMAGE:$tag" matomo-apache-image:test
       # This gate covers installation, plugins, access restrictions, configuration and state upgrades.
@@ -180,14 +215,15 @@ jobs:
         env:
           # Use the lowercase GHCR path selected once at the start of the workflow.
           IMAGE: ${{ needs.version.outputs.image }}
-          # Name the artifact after the exact Matomo release tested.
+          # Name the artifact after the exact Matomo and image versions tested.
           VERSION: ${{ matrix.version.version }}
+          IMAGE_VERSION: ${{ needs.version.outputs.image_version }}
           # Keep the two architecture images under distinct tags.
           ARCH: ${{ matrix.platform.arch }}
         # Retag and upload the existing tested image without a second build.
         run: |
           # Include run/attempt/architecture to avoid collisions between rebuilds and retries.
-          tag="$IMAGE:$VERSION-build-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT-$ARCH"
+          tag="$IMAGE:matomo-$VERSION-image-$IMAGE_VERSION-build-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT-$ARCH"
           # Add a registry-qualified name to the already-validated local image.
           docker tag matomo-apache-image:test "$tag"
           # Upload only after the integration step in this job has succeeded.
@@ -196,12 +232,10 @@ jobs:
   # Move public multi-platform tags only when all version/architecture tests have passed.
   publish:
     # Do not publish from PRs or manually selected feature branches.
-    if: needs.changes.outputs.build == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: always() && needs.changes.outputs.build == 'true' && needs.version.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'skipped') && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     # The matrix job dependency waits for all architecture builds/tests/pushes.
     needs: [changes, version, test]
-    # Test-only runs must not replace a queued publication; serialize each tag series.
-    concurrency:
-      group: matomo-image-publish-${{ matrix.version.current }}
+    # Process both selected Matomo series independently after the common test gate.
     strategy:
       fail-fast: false
       matrix:
@@ -256,18 +290,22 @@ jobs:
           IMAGE: ${{ needs.version.outputs.image }}
           # Use the exact release that both architecture jobs accepted.
           VERSION: ${{ matrix.version.version }}
-          # Only the current release may move the latest tag.
-          CURRENT: ${{ matrix.version.current }}
-        # Create discoverable version/latest tags and a unique rebuild tag for exact deployments.
+          IMAGE_VERSION: ${{ needs.version.outputs.image_version }}
+          GITHUB_TOKEN: ${{ github.token }}
+        # Create the exact tag once, then repair or advance moving aliases.
         run: |
-          # Reconstruct the architecture artifacts' shared run-specific tag prefix.
-          build="$VERSION-build-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT"
-          # Tag each release and its major series; only the current release receives latest.
-          # Sources are the exact AMD64 and ARM64 images accepted by the test matrix.
-          set -- --tag "$IMAGE:$build" --tag "$IMAGE:$VERSION" --tag "$IMAGE:${VERSION%%.*}"
-          if [ "$CURRENT" = true ]; then
-            set -- "$@" --tag "$IMAGE:latest"
+          release="matomo-$VERSION-image-$IMAGE_VERSION"
+          build="$release-build-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT"
+          versions="[{\"version\":\"$VERSION\"}]"
+          missing="$(VERSIONS="$versions" node .github/scripts/image-release.mjs plan)"
+          if [ "$missing" != '[]' ]; then
+            docker buildx imagetools create --tag "$IMAGE:$release" \
+              "$IMAGE:$build-amd64" "$IMAGE:$build-arm64"
           fi
-          docker buildx imagetools create "$@" "$IMAGE:$build-amd64" "$IMAGE:$build-arm64"
-          # Confirm the registry can read the newly created manifest and print its platforms.
-          docker buildx imagetools inspect "$IMAGE:$build"
+          docker buildx imagetools inspect "$IMAGE:$release"
+          aliases="$(MATOMO_VERSION="$VERSION" node .github/scripts/image-release.mjs aliases)"
+          if [ -n "$aliases" ]; then
+            while read -r tag source; do
+              docker buildx imagetools create --tag "$IMAGE:$tag" "$IMAGE:$source"
+            done <<< "$aliases"
+          fi
