@@ -3,17 +3,19 @@
 An image-managed Matomo installation for Docker and Podman, based directly on
 the official `php:8.4.28-apache-trixie` image. Here, `trixie` means Debian 13,
 the underlying operating system. PHP's patch version is pinned so upgrades are
-deliberate. Images are built for **Matomo 5** and the current stable release
-(initially **Matomo 6.0.0**).
+deliberate. Images are built for the latest stable **Matomo 5** release
+(baseline **5.14.3**) and the latest stable Matomo release (baseline **6.0.0**).
 
 ```text
-ghcr.io/tuuliplus/matomo-apache-image:6.0.0
-ghcr.io/tuuliplus/matomo-apache-image:5
+ghcr.io/tuuliplus/matomo-apache-image:matomo-6-image-0.1
+ghcr.io/tuuliplus/matomo-apache-image:matomo-5-image-0.1
 ```
 
-Images are published after CI passes, not simply because an upstream tag exists.
-The publishing workflow must first be pushed to `main`; the registry is not
-populated by a local build.
+Tags identify Matomo's version separately from this image's version. The image
+is in initial development; compatibility within its `0.1` line is best effort,
+not guaranteed. Images are published after CI passes, not simply because an
+upstream tag exists. The publishing workflow must first be pushed to `main`;
+the registry is not populated by a local build.
 
 ## Contents
 
@@ -55,10 +57,16 @@ The example `.env` sets the required `MATOMO_ARCHIVE_SCHEDULE` to every five
 minutes. Change it there to use another supported cron schedule; production
 deployments may prefer a less frequent schedule to reduce load.
 
-Copy the example to your own ignored deployment file, then start the services:
+Copy the example to your own ignored deployment file:
 
 ```sh
 cp compose.example.yaml compose.yaml
+```
+
+It selects `matomo-6.0.0-image-0.1.0`; you can update `x-matomo-image` to any
+available newer tag of your choice. Then start the services:
+
+```sh
 docker compose up -d --pull always
 ```
 
@@ -296,18 +304,19 @@ The image's default configuration disables Matomo's web-UI code updater
 (`enable_auto_update = 0` in
 [`image/common.config.ini.php`](./image/common.config.ini.php)). Update Matomo
 by replacing the image. For routine deployments, specify a Matomo version tag,
-such as `ghcr.io/tuuliplus/matomo-apache-image:5.14.3`. Image tags can be
-refreshed when PHP/Debian packages are rebuilt or image fixes are published,
-even when the Matomo version stays the same. Avoid `latest` in production if
-updates must be reviewed. For digest pinning, see the note at the end of this
-section.
+such as `ghcr.io/tuuliplus/matomo-apache-image:matomo-5.14.3-image-0.1.0`,
+choosing a combination that has been published. Exact combined release tags
+are not moved by the publishing workflow; convenience tags such as
+`matomo-5-image-0.1` can move. See
+[Release Automation](#release-automation) for the available tags and their
+compatibility limits.
 
 Compose normally reuses locally cached images for versioned tags, so
-`docker compose up -d` alone does not fetch a newer build of the same tag.
-Always pull when applying updates: use `docker compose up -d --pull always`
-for same-version image refreshes, or explicitly pull before recreating services
-as shown below. Compose recreates containers whose image changed; persistent
-volumes are preserved.
+`docker compose up -d` alone does not fetch a newer release behind a moving
+convenience tag. Always pull when applying updates: use `docker compose up -d
+--pull always`, or explicitly pull before recreating services as shown below.
+Compose recreates containers whose image changed; persistent volumes are
+preserved.
 
 For general release planning, maintenance-window, database-backup, and
 migration guidance, follow Matomo's [upgrade guide](https://matomo.org/faq/on-premise/how-to-upgrade-matomo-to-the-latest-release/)
@@ -374,12 +383,13 @@ Manager files survive recreation. Tag Manager retains its standard `/js/`
 public URLs; a dedicated storage directory and Apache alias separate generated
 containers from the upstream JavaScript shipped in each release.
 
-**Optional digest pinning:** To pin exact image contents, run
-`docker buildx imagetools inspect ghcr.io/tuuliplus/matomo-apache-image:5.14.3`.
+**Optional digest pinning:** Exact release tags are not moved by the workflow.
+For content-based verification even if a registry tag is changed, run
+`docker buildx imagetools inspect ghcr.io/tuuliplus/matomo-apache-image:matomo-5.14.3-image-0.1.0`.
 Use its reported digest in Compose instead of the tag, for example
 `ghcr.io/tuuliplus/matomo-apache-image@sha256:<digest-from-inspect>`. Replace
-the placeholder with the full digest; unlike a tag, the digest does not move
-when an image is rebuilt.
+the placeholder with the full digest. A digest identifies the image content
+even if a registry tag is changed or deleted.
 
 ## Scheduled Archiving
 
@@ -510,51 +520,69 @@ database security, TLS, backups and timely updates remain operator responsibilit
 
 The GitHub Actions workflow checks pull requests and `main` pushes for relevant
 changes. Changes to the Dockerfile, image files, build context rules, license,
-or workflow build and test images; a push to `main` publishes them. Test or
-example changes run the tests against the published `5` and `latest` images,
-without building or publishing replacement images. The integration test still
-builds a temporary derivative image to check upgrade behavior. Unrelated changes,
-such as README edits, do not run the image tests or publish images.
+workflow, or release scripts build and test images. Changes to image contents
+must also increase the version in [`image-version`](./image-version); CI checks
+this, but maintainers decide whether a change is breaking. While the image is
+pre-stable, use a patch increase for a non-breaking change (for example
+`0.1.0` to `0.1.1`) and a minor increase for a breaking change (`0.1.0` to
+`0.2.0`). Compatibility within a `0.1` line is best effort, not a guarantee.
+When Dependabot proposes a PHP base-image change, include an image-version bump
+in that change.
 
-Manual dispatches and the daily run at 04:23 UTC always rebuild. For those runs
-and image-changing pushes, the workflow selects the numerically newest stable
-release and newest stable Matomo 5 release from Matomo's published GitHub
-releases, then builds both signed distributions. This keeps a newer Matomo 5
-backport from moving `latest` backwards. The current-release baseline is in the Dockerfile; the Matomo 5
-baseline (5.14.3) is in the release resolver. Malformed selected versions,
-releases older than their baselines and lookup failures are errors, not a
-fallback to an outdated release. New current major releases are also built, but
-published only if the tests pass; deployment remains your explicit decision.
+The daily check at 04:23 UTC and manual dispatches select the numerically newest
+stable Matomo release and newest stable Matomo 5 release from upstream. The
+current-release baseline is in the Dockerfile; the Matomo 5 baseline (5.14.3)
+is in the release resolver. Lookup failures and invalid or older releases fail
+the workflow. A new combination of Matomo and image versions is built; an
+already published combination is not rebuilt or overwritten. A run with no
+new combinations only checks or repairs convenience tags.
 
-Both `linux/amd64` and `linux/arm64` are built and integration-tested on native
-GitHub-hosted runners. Each passing image is pushed under its unique
-architecture build tag. Only after **all** version/architecture combinations
-pass are multi-platform manifests published under:
+For each new combination, `linux/amd64` and `linux/arm64` are built and
+integration-tested on native GitHub-hosted runners. Once **all** new
+version/architecture combinations pass, the tested images are published as a
+multi-platform release. The workflow serializes release runs, checks for newer
+image changes before publishing, and does not rebuild after testing.
+Run-specific architecture tags let the separate publishing job assemble the
+exact images tested on each runner; they are not the combined release tags.
 
-- `<version>` (for example `6.0.0`)
-- `<major>` (for example `5` or `6`, refreshed to that series' selected release)
-- `<version>-build-<run>-<attempt>` (unique rebuild)
-- `latest` (the current stable release only, never the separate Matomo 5 build)
+For example, a release with Matomo `6.0.0` and image `0.1.0` has these tags:
 
-The workflow tracks Matomo 5 and the current release, not every intermediate
-major. When the current release moves to a new major, the former current major
-tag stops receiving updates.
+| Tag | Tracks |
+| --- | --- |
+| `matomo-6.0.0-image-0.1.0` | This exact combined release; not moved by the workflow |
+| `matomo-6.0-image-0.1` | Matomo `6.0.x` and image `0.1.x` |
+| `matomo-6-image-0.1` | Matomo `6.x.x` and image `0.1.x` |
 
-There is no second, untested rebuild between testing and publishing. Daily
-rebuilds pull the latest official PHP base image available under the pinned tag
-and install current Debian packages requested by the build; they do not upgrade
-every package already in the base image.
-Publication is skipped if newer image changes have reached `main` while the
-build was running.
-Pull requests with image changes test both pinned baselines and never log in or
-publish. Test-only runs authenticate to GHCR with `GITHUB_TOKEN` before pulling
-the repository's `5` and `latest` images, so those packages can remain private
-when the repository has Actions access to them. Fork pull requests may lack
-access to private packages.
-Third-party actions are commit-pinned so upstream tag
-changes cannot silently replace the code running in a publishing job; Dependabot
-proposes updates. The publishing job requests package write access, not
-repository write access.
+Convenience tags select the numerically newest available Matomo release, then
+the newest image version within the specified range. Before image version 1.0,
+both convenience tags use the image's minor line as the compatibility boundary;
+after 1.0, a major tag such as `matomo-6-image-1` follows image `1.x.x`, while
+a minor tag such as `matomo-6.0-image-1.2` follows image `1.2.x`. They can
+move as new releases are published; they do not prevent breaking changes in
+Matomo itself.
+The workflow tracks Matomo 5 and the current stable release, not every older
+patch or intermediate major. An older combination might never be published or
+receive new image updates. The workflow does not publish `latest` or
+unqualified Matomo version tags. Existing tags from older workflows are not
+deleted automatically; see GitHub's
+[package deletion instructions](https://docs.github.com/github/managing-packages-with-github-packages/deleting-a-package).
+
+A new release pulls the pinned PHP tag and installs current Debian packages
+needed for the build. Consequently, two Matomo releases with the same image
+version can contain different Debian package updates. Tests reduce but cannot
+eliminate the risk of incompatibility. Debian fixes are not rolled out until a
+new Matomo or image release triggers a build; Dependabot proposes PHP base-image
+updates separately, without automatically merging them. To release an urgent
+fix without waiting for Matomo, increase the image version and publish it.
+
+Test or example changes run against the published Matomo 5 and current-major
+images without publishing replacements. The integration test still builds a
+temporary derivative image to check upgrade behavior. Unrelated changes, such
+as README edits, do not run image tests or publish images. Test-only runs
+authenticate to GHCR with `GITHUB_TOKEN`; fork pull requests may lack access to
+private packages. Third-party actions are commit-pinned, and Dependabot proposes
+updates. The workflow requests package write access for release checks and
+publishing, not repository write access.
 
 After pushing this project:
 
@@ -565,8 +593,9 @@ After pushing this project:
 3. If anonymous pulls are needed, set the new GHCR package's visibility to
    **Public** in the package settings; GHCR packages can initially be private
    even for a public repository. CI does not require public visibility.
-4. Verify a pull of `ghcr.io/tuuliplus/matomo-apache-image:6.0.0`, authenticating
-   to GHCR first if the package remains private.
+4. Verify a pull of a published combined tag, for example
+   `ghcr.io/tuuliplus/matomo-apache-image:matomo-6.0.0-image-0.1.0` if that
+   combination was selected, authenticating first if the package remains private.
 
 GitHub schedules can be delayed and are disabled after prolonged inactivity in
 public repositories. Monitor workflow failures and scheduled-run activity.
