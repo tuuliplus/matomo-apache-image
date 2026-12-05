@@ -28,13 +28,14 @@ services:
       # Keep Matomo's settings and generated files when the container is upgraded.
       - matomo-state:/var/lib/matomo
       # Mount the whole folder so saved edits stay visible; make it read-only to protect settings.
-      - ./config:/etc/matomo:ro
+      # Use a shared SELinux label because the archiver mounts this folder too.
+      - ./config:/etc/matomo:ro,z
       # Load your own plugins without replacing those included in the image.
-      - ./plugins:/opt/matomo/plugins:ro
+      - ./plugins:/opt/matomo/plugins:ro,z
       # Optional: mount a directory of additional Apache .conf files.
-      # - ./apache-conf:/etc/apache2/custom-conf:ro
+      # - ./apache-conf:/etc/apache2/custom-conf:ro,Z
       # Optional: mount a directory of additional PHP .ini files.
-      # - ./php-conf:/usr/local/etc/php/custom-conf:ro
+      # - ./php-conf:/usr/local/etc/php/custom-conf:ro,Z
     # Restart after a crash or reboot, unless you stopped the service yourself.
     restart: unless-stopped
 
@@ -57,8 +58,8 @@ services:
       # Use the same installation state as the web service.
       - matomo-state:/var/lib/matomo
       # Apply the same common settings and custom plugins during archiving.
-      - ./config:/etc/matomo:ro
-      - ./plugins:/opt/matomo/plugins:ro
+      - ./config:/etc/matomo:ro,z
+      - ./plugins:/opt/matomo/plugins:ro,z
     # Keep scheduled archiving active after a crash or reboot.
     restart: unless-stopped
 
