@@ -333,6 +333,7 @@ jobs:
         if: steps.superseded.outputs.build == 'false'
         env:
           VERSION: ${{ matrix.version.version }}
+          IMAGE_VERSION: ${{ needs.version.outputs.image_version }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           versions="[{\"version\":\"$VERSION\"}]"
