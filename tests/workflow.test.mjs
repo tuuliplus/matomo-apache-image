@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { changedAliases, convenienceTags, missingVersions, registryState, releaseTag } from '../.github/scripts/image-release.mjs';
+import { changeType, nextVersion } from '../.github/scripts/image-version.mjs';
 
 const script = fileURLToPath(new URL('../.github/scripts/image-changes.sh', import.meta.url));
 
@@ -170,36 +171,104 @@ esac
   assert.match(fresh, /create --tag ghcr\.io\/owner\/image:matomo-6\.0\.1-image-0\.1\.0 .*build-10-1-amd64 .*build-10-1-arm64/);
 });
 
-test('image code changes require an image version increase', (t) => {
+test('reservation is retryable and rejects a tag on unrelated history', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'matomo-reservation-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const remote = join(dir, 'remote.git');
+  const work = join(dir, 'work');
+  mkdirSync(work);
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  const git = (...args) => execFileSync('git', args, { cwd: work, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Workflow test');
+  git('config', 'user.email', 'workflow-test@example.invalid');
+  git('config', 'commit.gpgsign', 'false');
+  git('remote', 'add', 'origin', remote);
+  writeFileSync(join(work, 'image'), 'first\n');
+  git('add', 'image');
+  git('commit', '-qm', 'first');
+  const commit = git('rev-parse', 'HEAD');
+  const workflow = readFileSync(new URL('../.github/workflows/image.yaml', import.meta.url), 'utf8');
+  const reserve = workflow.split('      - name: Reserve image version\n')[1].split('  # Move public')[0];
+  const script = reserve.split('        run: |\n')[1].split('\n').map((line) => line.replace(/^          /, '')).join('\n');
+  const output = join(dir, 'output');
+  const run = (imageVersion) => spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
+    cwd: work,
+    env: { ...process.env, IMAGE_VERSION: imageVersion, RELEASE_COMMIT: commit, GITHUB_OUTPUT: output },
+  });
+  assert.equal(run('0.1.1').status, 0);
+  assert.equal(git('rev-parse', 'image-v0.1.1'), commit);
+  assert.equal(execFileSync('git', ['--git-dir', remote, 'rev-parse', 'image-v0.1.1'], { encoding: 'utf8' }).trim(), commit);
+  assert.equal(run('0.1.1').status, 0);
+  git('checkout', '-q', '--orphan', 'unrelated');
+  git('commit', '-qm', 'unrelated');
+  git('tag', 'image-v0.1.2');
+  git('checkout', '-q', 'main');
+  assert.notEqual(run('0.1.2').status, 0);
+  const publish = workflow.split('\n  publish:\n')[1];
+  assert.match(publish, /if: always\(\) && needs\.reserve\.result == 'success' && needs\.reserve\.outputs\.ready == 'true'/);
+});
+
+test('conventional messages select the strongest compatible version bump', () => {
+  assert.equal(changeType('fix: repair config'), 'patch');
+  assert.equal(changeType('build(deps): update PHP'), 'patch');
+  assert.equal(changeType('FeAt: add feature'), 'minor');
+  assert.equal(changeType('fix(api)!: remove option'), 'breaking');
+  assert.equal(changeType('chore: update\n\nBREAKING CHANGE: remove option'), 'breaking');
+  assert.equal(changeType('fix: update\n\nBREAKING-CHANGE: remove option'), 'breaking');
+  assert.throws(() => changeType('update the image'), /Conventional Commit/);
+  assert.throws(() => changeType('\n\nfeat: a body is not a title'), /Conventional Commit/);
+  assert.equal(nextVersion('0.1.0', 'patch'), '0.1.1');
+  assert.equal(nextVersion('0.1.0', 'minor'), '0.2.0');
+  assert.equal(nextVersion('0.1.0', 'breaking'), '0.2.0');
+  assert.equal(nextVersion('1.2.3', 'breaking'), '2.0.0');
+});
+
+test('versions follow reserved tags and unreleased image commits', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'matomo-version-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
-  for (const path of ['.github/scripts/check-image-version.mjs', '.github/scripts/image-release.mjs', 'image/resolve-version.mjs']) {
-    mkdirSync(dirname(join(dir, path)), { recursive: true });
-    copyFileSync(fileURLToPath(new URL(`../${path}`, import.meta.url)), join(dir, path));
-  }
   git('init', '-q');
   git('config', 'user.name', 'Workflow test');
   git('config', 'user.email', 'workflow-test@example.invalid');
   git('config', 'commit.gpgsign', 'false');
-  writeFileSync(join(dir, 'image-version'), '0.1.0\n');
-  writeFileSync(join(dir, 'Dockerfile'), 'initial\n');
-  git('add', '.');
-  git('commit', '-qm', 'initial');
+  git('fetch', '-q', fileURLToPath(new URL('..', import.meta.url)), '3be572917344f310aa50c36f0ff633e530b2e3c5');
+  git('checkout', '-q', '--detach', 'FETCH_HEAD');
+  const versionScript = fileURLToPath(new URL('../.github/scripts/image-version.mjs', import.meta.url));
+  const version = () => execFileSync('node', [versionScript, 'version'], {
+    cwd: dir, encoding: 'utf8', env: { ...process.env, HEAD_SHA: '' },
+  }).trim();
+  const commit = (path, content, message) => {
+    writeFileSync(join(dir, path), content);
+    git('add', path);
+    git('commit', '-qm', message);
+  };
+  assert.equal(version(), '0.1.0');
+  git('tag', 'image-v0.1.0');
+  assert.equal(version(), '0.1.0');
   const base = git('rev-parse', 'HEAD');
-  writeFileSync(join(dir, 'Dockerfile'), 'changed\n');
-  git('add', 'Dockerfile');
-  git('commit', '-qm', 'image change');
-  const changed = git('rev-parse', 'HEAD');
-  const check = (head) => spawnSync('node', [join(dir, '.github/scripts/check-image-version.mjs')], {
+  commit('Dockerfile', 'changed\n', 'fix: repair image');
+  assert.equal(version(), '0.1.1');
+  commit('README.md', 'changed\n', 'feat: document image');
+  assert.equal(version(), '0.1.1');
+  commit('Dockerfile', 'changed again\n', 'feat: add feature');
+  assert.equal(version(), '0.2.0');
+  git('tag', 'image-v0.2.0');
+  assert.equal(version(), '0.2.0');
+  commit('Dockerfile', 'another change\n', 'fix!: remove option');
+  assert.equal(version(), '0.3.0');
+  assert.equal(version(), '0.3.0');
+  const head = git('rev-parse', 'HEAD');
+  const check = (title) => spawnSync('node', [versionScript, 'check-pr'], {
     cwd: dir,
-    env: { ...process.env, EVENT_NAME: 'pull_request', BASE_SHA: base, HEAD_SHA: head },
+    env: { ...process.env, BASE_SHA: base, HEAD_SHA: head, PR_TITLE: title },
   });
-  assert.notEqual(check(changed).status, 0);
-  writeFileSync(join(dir, 'image-version'), '0.1.1\n');
-  git('add', 'image-version');
-  git('commit', '-qm', 'bump image version');
-  assert.equal(check(git('rev-parse', 'HEAD')).status, 0);
+  assert.equal(check('feat: add feature').status, 0);
+  assert.notEqual(check('add feature').status, 0);
+  commit('Dockerfile', 'invalid\n', 'not conventional');
+  assert.notEqual(spawnSync('node', [versionScript, 'version'], {
+    cwd: dir, env: { ...process.env, HEAD_SHA: '' },
+  }).status, 0);
 });
 
 test('change detection distinguishes image, test, example and unrelated changes', (t) => {
@@ -241,7 +310,8 @@ test('change detection distinguishes image, test, example and unrelated changes'
     ['.dockerignore', build],
     ['.github/workflows/image.yaml', build],
     ['.github/scripts/image-changes.sh', build],
-    ['image-version', build],
+    ['package.json', build],
+    ['package-lock.json', build],
     ['.github/scripts/image-release.mjs', build],
   ]) {
     const head = commit(path, 'changed');

@@ -1,11 +1,11 @@
-import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { stableVersion } from '../../image/resolve-version.mjs';
 
 const releasePattern = /^matomo-((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))-image-((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/;
 
 export function imageVersion() {
-  const version = readFileSync(new URL('../../image-version', import.meta.url), 'utf8').trim();
+  const version = process.env.IMAGE_VERSION;
+  if (!version) throw new Error('IMAGE_VERSION is required');
   stableVersion(version);
   return version;
 }

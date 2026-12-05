@@ -5,6 +5,8 @@ name: Matomo image
 on:
   # Test unmerged contributions without publishing images.
   pull_request:
+    # Recheck the proposed squash message when its title or body changes.
+    types: [opened, synchronize, reopened, edited]
   # Publish code/configuration changes only after they reach the production branch.
   push:
     # Keep feature-branch pushes from moving public image tags.
@@ -23,7 +25,7 @@ concurrency:
 
 # Start with read-only repository access; grant package access to release jobs.
 permissions:
-  # Checkout and release-version lookup do not need repository write access.
+  # Only the version reservation job needs repository write access.
   contents: read
 
 # Keep release selection, architecture acceptance and multi-platform publication separate.
@@ -46,13 +48,17 @@ jobs:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.sha }}
         run: sh .github/scripts/image-changes.sh
-      - name: Check image version
-        if: steps.changes.outputs.test == 'true'
+      - name: Install release tooling
+        if: github.event_name == 'pull_request' && steps.changes.outputs.build == 'true'
+        run: npm ci --ignore-scripts
+      - name: Check pull request title
+        if: github.event_name == 'pull_request' && steps.changes.outputs.build == 'true'
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.sha }}
-        run: node .github/scripts/check-image-version.mjs
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: node .github/scripts/image-version.mjs check-pr
 
   # Resolve both versions once so a mid-run upstream release cannot split architectures.
   version:
@@ -78,8 +84,10 @@ jobs:
       - uses: *checkout
         # Configure checkout without leaving a write-capable credential in the working tree.
         with:
-          # Later steps only read source and must not inherit Git authentication.
+          # Version selection needs the full first-parent history and release tags.
+          fetch-depth: 0
           persist-credentials: false
+      - run: npm ci --ignore-scripts
       # Check numeric version ordering, stable-release filtering and invalid-input rejection.
       - run: node --test tests/resolve-version.test.mjs tests/workflow.test.mjs
       # This identifier makes the version and image outputs addressable by the job.
@@ -92,6 +100,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BUILD_IMAGE: ${{ needs.changes.outputs.build }}
           PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}
         # Resolve the selected release and expose it using GitHub's job-output protocol.
         run: |
           # Image-changing PRs test deterministic baselines; published-image tests follow current majors.
@@ -104,8 +113,9 @@ jobs:
           fi
           # Export the selected releases as a JSON matrix for the jobs below.
           echo "versions=$versions" >> "$GITHUB_OUTPUT"
-          image_version="$(node .github/scripts/image-release.mjs version)"
-          echo "image_version=$image_version" >> "$GITHUB_OUTPUT"
+          IMAGE_VERSION="$(node .github/scripts/image-version.mjs version)"
+          export IMAGE_VERSION
+          echo "image_version=$IMAGE_VERSION" >> "$GITHUB_OUTPUT"
           if [ "$BUILD_IMAGE" = true ] && [ "$PUBLISH" = true ]; then
             build_versions="$(VERSIONS="$versions" node .github/scripts/image-release.mjs plan)"
           else
@@ -229,12 +239,53 @@ jobs:
           # Upload only after the integration step in this job has succeeded.
           docker push "$tag"
 
+  # Reserve the version before any exact image tag is published.
+  reserve:
+    if: always() && needs.changes.outputs.build == 'true' && needs.version.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'skipped') && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [changes, version, test]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      ready: ${{ steps.reserve.outputs.ready }}
+    steps:
+      - uses: *checkout
+        with:
+          # Keep checkout credentials only here so the reservation can be pushed.
+          ref: main
+          # Check both current main and the run's first-parent history.
+          fetch-depth: 0
+      - name: Check for newer image changes
+        id: superseded
+        env:
+          EVENT_NAME: push
+          BASE_SHA: ${{ github.sha }}
+        run: |
+          export HEAD_SHA="$(git rev-parse HEAD)"
+          sh .github/scripts/image-changes.sh
+      - name: Reserve image version
+        id: reserve
+        if: steps.superseded.outputs.build == 'false'
+        env:
+          IMAGE_VERSION: ${{ needs.version.outputs.image_version }}
+          RELEASE_COMMIT: ${{ github.sha }}
+        run: |
+          tag="image-v$IMAGE_VERSION"
+          if git rev-parse --verify "refs/tags/$tag" >/dev/null 2>&1; then
+            existing="$(git rev-parse "refs/tags/$tag^{commit}")"
+            git rev-list --first-parent "$RELEASE_COMMIT" | grep -Fx "$existing" >/dev/null
+          else
+            git tag "$tag" "$RELEASE_COMMIT"
+            git push origin "refs/tags/$tag"
+          fi
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+
   # Move public multi-platform tags only when all version/architecture tests have passed.
   publish:
     # Do not publish from PRs or manually selected feature branches.
-    if: always() && needs.changes.outputs.build == 'true' && needs.version.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'skipped') && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: always() && needs.reserve.result == 'success' && needs.reserve.outputs.ready == 'true'
     # The matrix job dependency waits for all architecture builds/tests/pushes.
-    needs: [changes, version, test]
+    needs: [changes, version, test, reserve]
     # Process both selected Matomo series independently after the common test gate.
     strategy:
       fail-fast: false

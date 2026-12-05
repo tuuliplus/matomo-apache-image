@@ -429,12 +429,15 @@ directories. Named volumes avoid manual UID mapping for writable state.
 
 ## Validation
 
-Run the unit tests with Node.js. The image integration tests require `sh`,
+Install the release tooling and run the unit tests with Node.js 18 or newer and
+Git. The version-history tests require the full repository history.
+The image integration tests require `sh`,
 Docker or Podman with image-build support, a compatible Compose command, `curl`
 and `openssl`. For Podman, build the test image with Podman before running the
 integration test.
 
 ```sh
+npm ci --ignore-scripts
 node --test tests/resolve-version.test.mjs tests/workflow.test.mjs
 docker build --pull -t matomo-apache-image:test .
 sh tests/image.sh matomo-apache-image:test
@@ -521,13 +524,33 @@ database security, TLS, backups and timely updates remain operator responsibilit
 The GitHub Actions workflow checks pull requests and `main` pushes for relevant
 changes. Changes to the Dockerfile, image files, build context rules, license,
 workflow, or release scripts build and test images. Changes to image contents
-must also increase the version in [`image-version`](./image-version); CI checks
-this, but maintainers decide whether a change is breaking. While the image is
-pre-stable, use a patch increase for a non-breaking change (for example
-`0.1.0` to `0.1.1`) and a minor increase for a breaking change (`0.1.0` to
-`0.2.0`). Compatibility within a `0.1` line is best effort, not a guarantee.
-When Dependabot proposes a PHP base-image change, include an image-version bump
-in that change.
+are versioned from [Conventional Commit](https://www.conventionalcommits.org/en/v1.0.0/)
+messages on the first-parent history of `main`. Squash-merge pull requests and
+make the squash commit message describe the whole image change. CI checks the
+pull request title when image contents change; ensure the final squash message
+uses that title too. For a breaking change, use `!` in the title (for example,
+`feat!: remove an option`), or include a `BREAKING CHANGE:` footer in the final
+commit message. Maintainers are responsible for marking breaking changes.
+
+Since the last reserved image version, `feat:` produces a minor bump and `fix:`
+or other non-breaking types, including `build:` for dependency updates, produce
+a patch bump. A breaking change produces a minor bump before 1.0 and a major
+bump from 1.0 onward. If several image-changing commits are awaiting release,
+the strongest bump wins. Changes only to workflow, tests or documentation do not
+advance the image version. A non-conventional image-changing commit on `main`
+stops version selection until its history is corrected.
+
+> **Pre-1.0 compatibility:** Compatibility within an image minor line such as
+> `0.1.x` is best effort, not a guarantee.
+
+The starting point is image `0.1.0` at commit `3be5729`. After tests pass, the
+workflow reserves each image version with a Git tag such as `image-v0.2.0`
+before publishing any exact image tags. The reservation can exist even if
+publication later fails; retry the workflow to finish it. If newer image
+changes arrive first, they get a new version rather than reusing a partially
+published one. Do not delete, move or create these tags manually: they are the
+version history. Rewriting `main` across a reservation also disrupts version
+selection.
 
 The daily check at 04:23 UTC and manual dispatches select the numerically newest
 stable Matomo release and newest stable Matomo 5 release from upstream. The
@@ -573,7 +596,8 @@ version can contain different Debian package updates. Tests reduce but cannot
 eliminate the risk of incompatibility. Debian fixes are not rolled out until a
 new Matomo or image release triggers a build; Dependabot proposes PHP base-image
 updates separately, without automatically merging them. To release an urgent
-fix without waiting for Matomo, increase the image version and publish it.
+fix without waiting for Matomo, merge the relevant image change with a
+Conventional Commit message.
 
 Test or example changes run against the published Matomo 5 and current-major
 images without publishing replacements. The integration test still builds a
@@ -582,18 +606,34 @@ as README edits, do not run image tests or publish images. Test-only runs
 authenticate to GHCR with `GITHUB_TOKEN`; fork pull requests may lack access to
 private packages. Third-party actions are commit-pinned, and Dependabot proposes
 updates. The workflow requests package write access for release checks and
-publishing, not repository write access.
+publishing, and repository write access only for version reservations.
 
 After pushing this project:
 
-1. GitHub Actions and package management for `GITHUB_TOKEN` are enabled by
-   default. Check that repository or organization policy has not restricted
-   them; the publishing job requests `packages: write`.
-2. Run the workflow on `main` (or let the push trigger it).
-3. If anonymous pulls are needed, set the new GHCR package's visibility to
+1. In **Settings > General > Pull Requests**, enable **Allow squash merging**
+   and disable merge commits and rebase merging. Set the default squash message
+   to the pull request title and description. The person merging can still
+   edit that message and must preserve the intended title and breaking-change
+   footer. See GitHub's [squash merge settings](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/configuring-commit-squashing-for-pull-requests).
+2. In **Settings > Branches**, protect `main`: require a pull request and
+   require the workflow's **changes** status check. Run the workflow on a pull
+   request first if the check is not yet available to select. This check already
+   validates Conventional Commit titles for image changes; it does not check
+   titles for unrelated changes or guarantee the final edited squash message.
+   Consider restricting bypasses so these requirements apply to maintainers too.
+   See GitHub's [branch protection instructions](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/managing-a-branch-protection-rule).
+3. GitHub creates `GITHUB_TOKEN` for each job; there is no existing token to
+   update. The workflow already requests `packages: write` for publishing and
+   `contents: write` for version reservations, so a repository-wide write
+   default is unnecessary. Check **Settings > Actions > General** and any
+   organization policies if Actions or token permissions are restricted. Tag
+   protection rules must also allow the workflow to create `image-v*` tags.
+   See GitHub's [token permissions guide](https://docs.github.com/en/actions/tutorials/authenticate-with-github_token).
+4. Run the workflow on `main` (or let the push trigger it).
+5. If anonymous pulls are needed, set the new GHCR package's visibility to
    **Public** in the package settings; GHCR packages can initially be private
    even for a public repository. CI does not require public visibility.
-4. Verify a pull of a published combined tag, for example
+6. Verify a pull of a published combined tag, for example
    `ghcr.io/tuuliplus/matomo-apache-image:matomo-6.0.0-image-0.1.0` if that
    combination was selected, authenticating first if the package remains private.
 
