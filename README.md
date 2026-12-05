@@ -532,6 +532,17 @@ uses that title too. For a breaking change, use `!` in the title (for example,
 `feat!: remove an option`), or include a `BREAKING CHANGE:` footer in the final
 commit message. Maintainers are responsible for marking breaking changes.
 
+Editing a pull request title or description rechecks the proposed squash
+message without rerunning version selection, image builds or tests. Opening,
+reopening, pushing commits or changing the target branch of a pull request still
+runs the relevant tests, even if its title is not yet valid. The required
+**changes** check stays failed until the title is corrected.
+
+Pushing or rebasing PR commits cancels obsolete runs for that PR so the new
+commit does not wait for the old test matrix to finish. Title and description
+checks run separately, without cancelling or waiting behind code tests.
+Main-branch release runs remain serialized and do not cancel an active release.
+
 Since the last reserved image version, `feat:` produces a minor bump and `fix:`
 or other non-breaking types, including `build:` for dependency updates, produce
 a patch bump. A breaking change produces a minor bump before 1.0 and a major
