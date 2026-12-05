@@ -125,6 +125,8 @@ test('workflow builds only missing releases and publishes exact tags before alia
   assert.match(workflow, /build_versions="\$\(VERSIONS="\$versions" node \.github\/scripts\/image-release\.mjs plan\)"/);
   assert.match(testJob, /needs\.version\.outputs\.has_build == 'true'/);
   const publish = workflow.split('\n  publish:\n')[1];
+  const releaseCheck = publish.split('\n      - ').find((step) => step.startsWith('name: Check whether this release needs publishing\n'));
+  assert.match(releaseCheck, /env:\n(?:          .*\n)*          IMAGE_VERSION: \$\{\{ needs\.version\.outputs\.image_version \}\}/);
   assert.match(publish, /MISSING: \$\{\{ steps\.release\.outputs\.missing \}\}/);
   assert.match(publish, /if \[ "\$MISSING" = true \]; then/);
   assert.ok(publish.indexOf('buildah manifest push --all') < publish.indexOf('node .github/scripts/image-release.mjs aliases'));
