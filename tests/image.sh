@@ -59,23 +59,23 @@ write_compose() {
             port_found = 1
             next
         }
-        (service == "matomo" || service == "archiver") && /^      - \.\/config:\/etc\/matomo:ro$/ {
-            print "      - " ENVIRON["MATOMO_TEST_CONFIG_DIR"] ":/etc/matomo:ro"
+        (service == "matomo" || service == "archiver") && /^      - \.\/config:\/etc\/matomo:ro,z$/ {
+            print "      - " ENVIRON["MATOMO_TEST_CONFIG_DIR"] ":/etc/matomo:ro,z"
             config_found++
             next
         }
-        (service == "matomo" || service == "archiver") && /^      - \.\/plugins:\/opt\/matomo\/plugins:ro$/ {
-            print "      - " ENVIRON["MATOMO_TEST_PLUGIN_DIR"] ":/opt/matomo/plugins:ro"
+        (service == "matomo" || service == "archiver") && /^      - \.\/plugins:\/opt\/matomo\/plugins:ro,z$/ {
+            print "      - " ENVIRON["MATOMO_TEST_PLUGIN_DIR"] ":/opt/matomo/plugins:ro,z"
             plugins_found++
             next
         }
-        service == "matomo" && /^      # - \.\/apache-conf:\/etc\/apache2\/custom-conf:ro$/ {
-            print "      - " ENVIRON["MATOMO_TEST_APACHE_CONF_DIR"] ":/etc/apache2/custom-conf:ro"
+        service == "matomo" && /^      # - \.\/apache-conf:\/etc\/apache2\/custom-conf:ro,Z$/ {
+            print "      - " ENVIRON["MATOMO_TEST_APACHE_CONF_DIR"] ":/etc/apache2/custom-conf:ro,Z"
             apache_found = 1
             next
         }
-        service == "matomo" && /^      # - \.\/php-conf:\/usr\/local\/etc\/php\/custom-conf:ro$/ {
-            print "      - " ENVIRON["MATOMO_TEST_PHP_CONF_DIR"] ":/usr/local/etc/php/custom-conf:ro"
+        service == "matomo" && /^      # - \.\/php-conf:\/usr\/local\/etc\/php\/custom-conf:ro,Z$/ {
+            print "      - " ENVIRON["MATOMO_TEST_PHP_CONF_DIR"] ":/usr/local/etc/php/custom-conf:ro,Z"
             php_conf_found = 1
             next
         }
