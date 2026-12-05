@@ -1,6 +1,13 @@
 version: 2
 # Track build tooling without automatically merging dependency changes.
 updates:
+  # Keep the Conventional Commit parser and its preset up to date.
+  - package-ecosystem: npm
+    # Their manifest is at the repository root.
+    directory: /
+    # Review tooling updates on the same cadence as other dependencies.
+    schedule:
+      interval: weekly
   # Propose updates to commit-pinned third-party workflow actions.
   - package-ecosystem: github-actions
     # The .github folder is at the repository root.

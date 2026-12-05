@@ -7,3 +7,4 @@ example/php-conf/*
 !example/php-conf/.gitkeep
 example/plugins/*
 !example/plugins/.gitkeep
+node_modules/
