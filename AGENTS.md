@@ -31,6 +31,8 @@ details.
 - Apply this standard consistently across configuration, scripts and automation.
 - Keep documentation consistent with actual behavior. State assumptions and
   limitations clearly.
+- Keep one-time migration instructions out of the README; communicate required
+  actions in the chat instead.
 
 ## Avoid duplicate definitions and surprising names
 
