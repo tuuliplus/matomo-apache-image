@@ -133,18 +133,18 @@ jobs:
           # GHCR requires a lowercase image path; derive it from this repository for fork portability.
           echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
-  # Build, exercise and push each architecture independently before creating shared tags.
+  # Build and exercise each architecture independently before creating shared tags.
   test:
     # Do not build until version selection has succeeded.
     needs: [changes, version]
     # Test code even when the separate title check in changes fails.
     if: "!cancelled() && needs.version.result == 'success' && needs.version.outputs.has_build == 'true'"
-    # This job checks out source and can upload the already-tested architecture image.
+    # This job checks out source and can pull existing images for test-only runs.
     permissions:
       # Allow source checkout without granting repository writes.
       contents: read
-      # GHCR requires package reads for private pulls and writes for main-only publishing.
-      packages: write
+      # GHCR requires package reads for private pulls.
+      packages: read
     # Run the same acceptance tests on native runners for each supported CPU architecture.
     strategy:
       # Collect failures from all version/architecture combinations.
@@ -165,7 +165,7 @@ jobs:
     runs-on: ${{ matrix.platform.runner }}
     # Stop stalled package downloads/builds/tests rather than consuming unbounded runner time.
     timeout-minutes: 30
-    # Test the locally built image, then push that exact image rather than rebuilding it.
+    # Test the locally built image, then save that exact image rather than rebuilding it.
     steps:
       # Reuse the checkout pin above so updating it only needs one edit.
       - uses: *checkout
@@ -194,9 +194,9 @@ jobs:
             --build-arg "MATOMO_VERSION=$MATOMO_VERSION" \
             --label "org.opencontainers.image.revision=$REVISION" \
             -t matomo-apache-image:test .
-      # Authenticate private image pulls and main-branch publishing with the workflow token.
+      # Authenticate private image pulls with the workflow token.
       - uses: &login docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: needs.changes.outputs.build != 'true' || (github.event_name != 'pull_request' && github.ref == 'refs/heads/main')
+        if: needs.changes.outputs.build != 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -221,27 +221,19 @@ jobs:
       - name: Test the image
         # The test accepts an existing local tag and removes only its own test resources.
         run: sh tests/image.sh matomo-apache-image:test
-      # Publish the accepted per-architecture artifact for the final manifest job.
-      - name: Push tested architecture image
-        # Publish only image-changing runs on main, never PRs or test-only runs.
+      # Transfer the accepted image to the publication job without a registry tag.
+      - name: Save tested architecture image
         if: needs.changes.outputs.build == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        # Pass registry and tag components as data, not executable shell interpolation.
-        env:
-          # Use the lowercase GHCR path selected once at the start of the workflow.
-          IMAGE: ${{ needs.version.outputs.image }}
-          # Name the artifact after the exact Matomo and image versions tested.
-          VERSION: ${{ matrix.version.version }}
-          IMAGE_VERSION: ${{ needs.version.outputs.image_version }}
-          # Keep the two architecture images under distinct tags.
-          ARCH: ${{ matrix.platform.arch }}
-        # Retag and upload the existing tested image without a second build.
-        run: |
-          # Include run/attempt/architecture to avoid collisions between rebuilds and retries.
-          tag="$IMAGE:matomo-$VERSION-image-$IMAGE_VERSION-build-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT-$ARCH"
-          # Add a registry-qualified name to the already-validated local image.
-          docker tag matomo-apache-image:test "$tag"
-          # Upload only after the integration step in this job has succeeded.
-          docker push "$tag"
+        run: docker save -o "$RUNNER_TEMP/image.tar" matomo-apache-image:test
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: needs.changes.outputs.build == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          name: image-${{ matrix.version.version }}-${{ needs.version.outputs.image_version }}-${{ matrix.platform.arch }}
+          path: ${{ runner.temp }}/image.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
 
   # Reserve the version before any exact image tag is published.
   reserve:
@@ -288,7 +280,7 @@ jobs:
   publish:
     # Do not publish from PRs or manually selected feature branches.
     if: always() && needs.reserve.result == 'success' && needs.reserve.outputs.ready == 'true'
-    # The matrix job dependency waits for all architecture builds/tests/pushes.
+    # Wait for the accepted architecture builds and the image-version reservation.
     needs: [changes, version, test, reserve]
     # Process both selected Matomo series independently after the common test gate.
     strategy:
@@ -297,13 +289,13 @@ jobs:
         version: ${{ fromJSON(needs.version.outputs.versions) }}
     # Manifest assembly needs Docker tooling, not an architecture-specific build runner.
     runs-on: ubuntu-24.04
-    # Bound registry operations that may otherwise stall indefinitely.
-    timeout-minutes: 10
+    # Allow time to download and publish both images while bounding stalled operations.
+    timeout-minutes: 30
     # Read main to avoid publishing a build superseded by newer image changes.
     permissions:
       contents: read
       packages: write
-    # Assemble a manifest directly from published artifacts instead of rebuilding source.
+    # Assemble a manifest directly from tested artifacts instead of rebuilding source.
     steps:
       - uses: *checkout
         with:
@@ -336,6 +328,30 @@ jobs:
           username: ${{ github.actor }}
           # The job-local token can write packages but cannot modify source.
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check whether this release needs publishing
+        id: release
+        if: steps.superseded.outputs.build == 'false'
+        env:
+          VERSION: ${{ matrix.version.version }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          versions="[{\"version\":\"$VERSION\"}]"
+          missing="$(VERSIONS="$versions" node .github/scripts/image-release.mjs plan)"
+          if [ "$missing" != '[]' ]; then
+            echo 'missing=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'missing=false' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: &download actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: steps.release.outputs.missing == 'true'
+        with:
+          name: image-${{ matrix.version.version }}-${{ needs.version.outputs.image_version }}-amd64
+          path: ${{ runner.temp }}/amd64
+      - uses: *download
+        if: steps.release.outputs.missing == 'true'
+        with:
+          name: image-${{ matrix.version.version }}-${{ needs.version.outputs.image_version }}-arm64
+          path: ${{ runner.temp }}/arm64
       # Make the final publication gate explicit in Actions logs.
       - name: Publish manifests only after both architectures pass
         if: steps.superseded.outputs.build == 'false'
@@ -347,15 +363,15 @@ jobs:
           VERSION: ${{ matrix.version.version }}
           IMAGE_VERSION: ${{ needs.version.outputs.image_version }}
           GITHUB_TOKEN: ${{ github.token }}
+          MISSING: ${{ steps.release.outputs.missing }}
         # Create the exact tag once, then repair or advance moving aliases.
         run: |
           release="matomo-$VERSION-image-$IMAGE_VERSION"
-          build="$release-build-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT"
-          versions="[{\"version\":\"$VERSION\"}]"
-          missing="$(VERSIONS="$versions" node .github/scripts/image-release.mjs plan)"
-          if [ "$missing" != '[]' ]; then
-            docker buildx imagetools create --tag "$IMAGE:$release" \
-              "$IMAGE:$build-amd64" "$IMAGE:$build-arm64"
+          if [ "$MISSING" = true ]; then
+            buildah manifest create localhost/matomo-release
+            buildah manifest add localhost/matomo-release "docker-archive:$RUNNER_TEMP/amd64/image.tar"
+            buildah manifest add localhost/matomo-release "docker-archive:$RUNNER_TEMP/arm64/image.tar"
+            buildah manifest push --all localhost/matomo-release "docker://$IMAGE:$release"
           fi
           docker buildx imagetools inspect "$IMAGE:$release"
           aliases="$(MATOMO_VERSION="$VERSION" node .github/scripts/image-release.mjs aliases)"
