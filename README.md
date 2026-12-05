@@ -86,19 +86,18 @@ server, and complete Matomo's installer. The example uses Matomo's native
 | Password | The value of `MATOMO_DB_PASSWORD` |
 | Database engine | `MariaDB` |
 
-After completing the installer, check **Matomo → Diagnostic → System Check**
-for the archiver status. With the example schedule, the next run starts within
-five minutes; earlier runs may have failed before installation was complete.
-
 The database may take a few seconds to initialize. The Compose example publishes
 HTTP on port 80 on all network interfaces, **including the installer**. Anyone
 who can reach that port can access the unfinished installer. Using the same port
 inside and outside the container lets Matomo reach itself at `localhost` for its
-System Check. Other hostnames and reverse proxies must also be reachable from the
-container. The database port is not published. This is a starting point, not a
+System Check. The database port is not published. This is a starting point, not a
 complete production deployment. Put a TLS reverse proxy in front, configure
 trusted hosts and proxy headers for your deployment, and back up both persistent
 volumes.
+
+After completing the installer, check **Matomo → Diagnostic → System Check**
+for the archiver status. With the example schedule, the next run starts within
+five minutes; earlier runs may have failed before installation was complete.
 
 MariaDB uses the exact version tag `11.4.14` rather than a moving series tag.
 Update that version deliberately when applying database updates.
@@ -153,7 +152,7 @@ into Matomo and loaded as common settings. Additional files placed in that
 folder are not automatically linked, loaded or merged. Put custom settings in
 `common.config.ini.php` rather than splitting them across multiple files.
 
-Edit the supplied `config/common.config.ini.php`, keeping its PHP exit header:
+Edit the supplied `example/config/common.config.ini.php`, keeping its PHP exit header:
 
 ```ini
 ; <?php exit; ?> DO NOT REMOVE THIS LINE
@@ -164,7 +163,7 @@ enable_browser_archiving_triggering = 0
 
 The image has its own default configuration in
 [`image/common.config.ini.php`](./image/common.config.ini.php). The example
-starts with the same settings but is independent: editing it does not change
+config starts with the same settings but is independent: editing it does not change
 the image or include deployment settings in the build.
 
 Mount the **directory**, not individual files, so the container sees updated
@@ -172,17 +171,18 @@ config when an editor or deployment tool replaces a file. This is especially
 important in production, where deployments commonly replace files rather than
 edit them in place. Matomo can pick up common configuration changes on
 subsequent requests, so recreating the container is not normally required just
-to apply them. A restart can be useful if a long-running process retains loaded
-settings or PHP OPcache is configured not to revalidate changed files:
+to apply them. Recreating the `matomo` container acts as a restart and can be useful
+if a long-running process retains loaded settings or PHP OPcache is configured
+not to revalidate changed files:
 
 ```sh
 docker compose up -d --force-recreate matomo
 ```
 
 `compose up -d` alone does not necessarily recreate an unchanged service when
-only a host file's contents change. An empty `/etc/matomo` directory is
-supported and falls back to upstream defaults. Invalid common INI and
-conflicting custom plugins fail startup explicitly.
+only a host file's contents change. An empty `/etc/matomo` directory
+(no `common.config.ini.php` file) is supported and falls back to upstream defaults.
+Invalid common INI and conflicting custom plugins fail startup explicitly.
 
 The entrypoint initializes and owns **only** `/var/lib/matomo` as `www-data`
 (UID/GID 33). It does not change ownership of the read-only host mounts. Keep
@@ -197,8 +197,8 @@ that user. Other PHP scripts do not switch users.
 ## Custom Apache Configuration
 
 To add Apache settings without replacing the image's configuration, add `.conf`
-files to the included `apache-conf` directory. Its contents other than
-`.gitkeep` are ignored by Git. For example, `apache-conf/custom.conf` could
+files to the included `example/apache-conf` directory. Its contents other than
+`.gitkeep` are ignored by Git. For example, `example/apache-conf/custom.conf` could
 contain:
 
 ```apache
@@ -223,29 +223,95 @@ the image's access protections. Do not mount over `zz-matomo.conf` or the whole
 `conf-enabled` directory, as that would hide the image's rules or other enabled
 settings.
 
+The loaded modules in the image at the time of documentation are:
+
+- Built in: `core`, `so`, `watchdog`, `http`, `log_config`, `logio`, `version`,
+  `unixd`
+- Loaded shared modules: `access_compat`, `alias`, `auth_basic`, `authn_core`,
+  `authn_file`, `authz_core`, `authz_host`, `authz_user`, `autoindex`, `deflate`,
+  `dir`, `env`, `filter`, `headers`, `mime`, `mpm_prefork`, `negotiation`,
+  `php`, `reqtimeout`, `setenvif`, `status`
+
+This image enables `headers`; the other shared modules come from the PHP Apache
+base image. Check the modules in the exact image tag you use with:
+
+```sh
+docker compose run --rm --no-deps matomo apache2ctl -M
+```
+
+These additional modules are installed by the PHP Apache base image
+but are not loaded in this image. The names below match the module names used
+by `a2enmod`:
+
+```text
+actions, allowmethods, asis, auth_digest, auth_form, authn_anon, authn_dbd,
+authn_dbm, authn_socache, authnz_fcgi, authnz_ldap, authz_dbd, authz_dbm,
+authz_groupfile, authz_owner, brotli, buffer, cache, cache_disk,
+cache_socache, cern_meta, cgi, cgid, charset_lite, data, dav, dav_fs,
+dav_lock, dbd, dialup, dump_io, echo, expires, ext_filter, file_cache,
+heartbeat, heartmonitor, http2, ident, imagemap, include, info,
+lbmethod_bybusyness, lbmethod_byrequests, lbmethod_bytraffic,
+lbmethod_heartbeat, ldap, log_debug, log_forensic, lua, macro, md,
+mime_magic, mpm_event, mpm_worker, proxy, proxy_ajp, proxy_balancer,
+proxy_connect, proxy_express, proxy_fcgi, proxy_fdpass, proxy_ftp,
+proxy_hcheck, proxy_html, proxy_http, proxy_http2, proxy_scgi, proxy_uwsgi,
+proxy_wstunnel, ratelimit, reflector, remoteip, request, rewrite, sed,
+session, session_cookie, session_crypto, session_dbd, slotmem_plain,
+slotmem_shm, socache_dbm, socache_memcache, socache_redis, socache_shmcb,
+speling, ssl, substitute, suexec, unique_id, userdir, usertrack, vhost_alias,
+xml2enc
+```
+
+These modules are not usable by custom directives until enabled. The list
+reflects the current PHP Apache base image and may change when that base is
+updated. To enable a module, build a small image on top of this one and run
+`a2enmod` at build time:
+
+```dockerfile
+FROM ghcr.io/tuuliplus/matomo-apache-image:6.0.0
+RUN a2enmod rewrite
+```
+
+Replace the tag with the exact image version you deploy, then build and use
+this derived image in your Compose file. Add only the modules you need. A
+custom configuration mount can add directives, but cannot enable modules.
+Check the result with `apache2ctl -M` and validate configuration with
+`apache2ctl -t`.
+
+Only one multi-processing module (MPM) can be loaded at a time. This image's
+`php` module uses `mpm_prefork`; do not enable `mpm_event` or `mpm_worker`
+without also changing the PHP integration to one compatible with that MPM.
+
 ## Custom PHP Configuration
 
 To add PHP settings without replacing the image's `matomo.ini`, add `.ini`
 files to the included `example/php-conf` directory. Its contents other than
-`.gitkeep` are ignored by Git. For example, `php-conf/custom.ini` could contain:
+`.gitkeep` are ignored by Git. For example, `example/php-conf/custom.ini` could contain:
 
 ```ini
 memory_limit = 512M
 ```
 
 Uncomment the optional `php-conf` directory mount in the example Compose file,
-then recreate the service:
+then recreate the service so Compose applies the mount:
 
 ```sh
 docker compose up -d --force-recreate matomo
 docker compose exec matomo php -r 'echo ini_get("memory_limit"), PHP_EOL;'
 ```
 
-The directory's regular `.ini` files are copied into PHP's configuration
-directory after the image and Matomo settings are prepared. Recreate the
-container after edits. Invalid or unsupported settings can prevent PHP or
-Apache from starting. Mount the directory, not one file; directories and
-symlinks inside it are rejected.
+At startup, the directory's regular `.ini` files are copied into PHP's scanned
+configuration directory with names that make them load after the image's
+settings. PHP reads its configuration when it starts, so restart the container
+after adding, changing, or removing `.ini` files for the changes to take effect:
+
+```sh
+docker compose restart matomo
+```
+
+Recreation is only needed if you change the Compose mount or the image. Invalid
+or unsupported settings can prevent PHP or Apache from starting. Mount the
+directory, not one file; directories and symlinks inside it are rejected.
 
 ## Custom Plugins
 
@@ -253,9 +319,9 @@ Use this layout on the host:
 
 ```text
 plugins/
-  ExtraTools/
+  ExamplePlugin/
     plugin.json
-    ExtraTools.php
+    ExamplePlugin.php
   AnotherPlugin/
     plugin.json
     AnotherPlugin.php
@@ -270,7 +336,7 @@ plugins are rejected to avoid ambiguous mount targets.
 Mounting a plugin does not activate it. For a compatible plugin:
 
 ```sh
-docker compose exec matomo console plugin:activate AnotherPlugin
+docker compose exec matomo console plugin:activate ExamplePlugin
 docker compose exec matomo console custom-matomo-js:update
 ```
 
@@ -321,7 +387,7 @@ preserved.
 For general release planning, maintenance-window, database-backup, and
 migration guidance, follow Matomo's [upgrade guide](https://matomo.org/faq/on-premise/how-to-upgrade-matomo-to-the-latest-release/)
 and [Docker deployment guide](https://matomo.org/faq/how-to-install/install-matomo-with-docker/).
-The steps below cover this image's Compose services and persistent state.
+The steps below cover this image's example Compose services and persistent state.
 
 1. Choose a compatible Matomo and custom-plugin release, then set the image
    tag or digest in `x-matomo-image`.
@@ -424,10 +490,14 @@ is not host root. Do not override the container user on the first start; the
 official PHP/Apache startup and state initialization expect container root.
 Apache workers run as `www-data`. For SELinux, `:Z` labels a mount for one
 container; use `:z` when intentionally sharing directories with other
-containers. Relabel only dedicated deployment directories, not broad host
-directories. Named volumes avoid manual UID mapping for writable state.
+containers. The example uses `:z` for `config` and `plugins`, which are mounted
+by both `matomo` and `archiver`, and `:Z` for the optional Apache and PHP
+configuration directories, which are mounted only by `matomo`. These options
+relabel host paths, so use them only with dedicated deployment directories,
+not broad host directories. Named volumes avoid manual UID mapping for writable
+state.
 
-## Validation
+## Testing
 
 Install the release tooling and run the unit tests with Node.js 18 or newer and
 Git. The version-history tests require the full repository history.
@@ -449,21 +519,28 @@ CONTAINER_RUNTIME=podman sh tests/image.sh matomo-apache-image:test
 ```
 
 The integration test creates and removes its own containers, network and state
-volume using the services in `example/compose.example.yaml` and an isolated Compose
-project. It generates a temporary Compose copy for the test image, mounts and
-ephemeral port, leaving the example unchanged. It checks PHP/client
-availability, installer access, a real MariaDB
-installation and CLI migrations, plugin activation/autoloading, common/local
-configuration precedence, a Matomo status report with no errors, atomic
-directory-mounted configuration replacement, HTTP denies and allowed assets,
-persistent generated files, and recreation with a derivative image containing
-a new default and directory-mounted Apache settings, including an atomic file
-replacement. The tests require Docker Compose; for Podman, `podman compose`
-must have a compatible Compose provider installed.
-It also checks startup failures for invalid Apache and INI configuration and
-plugin collisions. The derivative-image check
-tests upgrade storage semantics, not a migration between two real Matomo
-releases; future release builds run the same acceptance tests.
+volume using the services in `example/compose.example.yaml` and an isolated
+Compose project. It generates a temporary Compose file using the test image,
+temporary host directories, and an ephemeral host port, leaving the example
+unchanged. It checks:
+
+- PHP/client availability and installer access.
+- A real MariaDB installation and CLI migrations.
+- Plugin activation and autoloading.
+- Common/local configuration precedence.
+- A Matomo status report with no errors.
+- Atomic directory-mounted configuration replacement.
+- HTTP denies and allowed assets.
+- Persistent generated files.
+- Recreation with a derivative image containing a new default and
+  directory-mounted Apache settings, including an atomic file replacement.
+- Startup failures for invalid Apache and INI configuration and plugin
+  collisions.
+
+The tests require Docker Compose; for Podman, `podman compose` must have a
+compatible Compose provider installed. The derivative-image check tests
+upgrade storage semantics, not a migration between two real Matomo releases;
+future release builds run the same acceptance tests.
 
 ## Default Access Policy and Design Choices
 
