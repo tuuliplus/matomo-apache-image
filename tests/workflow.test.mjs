@@ -10,6 +10,59 @@ import { changeType, nextVersion } from '../.github/scripts/image-version.mjs';
 
 const script = fileURLToPath(new URL('../.github/scripts/image-changes.sh', import.meta.url));
 
+test('PR metadata edits recheck titles without rerunning code tests', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/image.yaml', import.meta.url), 'utf8');
+  assert.match(workflow, /types: \[opened, synchronize, reopened, edited\]/);
+  const changes = workflow.split('\n  changes:\n')[1].split('\n  version:\n')[0];
+  assert.match(changes, /name: Check pull request title\n        if: github\.event_name == 'pull_request' && steps\.changes\.outputs\.build == 'true'/);
+
+  const condition = (job) => {
+    const expression = workflow.split(`\n  ${job}:\n`)[1].match(/\n    if: "([^"]+)"/)[1];
+    // These job conditions use the same boolean syntax in GitHub expressions and JavaScript.
+    return new Function('github', 'needs', 'cancelled', `return ${expression};`);
+  };
+  const version = condition('version');
+  const imageTest = condition('test');
+  const needs = {
+    changes: { result: 'success', outputs: { test: 'true' } },
+    version: { result: 'success', outputs: { has_build: 'true' } },
+  };
+  const active = () => false;
+  const edited = { event_name: 'pull_request', event: { action: 'edited', changes: {} } };
+  for (const changes of [{ title: { from: 'Bump PHP' } }, { body: { from: '' } }]) {
+    assert.equal(version({ ...edited, event: { ...edited.event, changes } }, needs, active), false);
+  }
+  const retargeted = {
+    ...edited,
+    event: { ...edited.event, changes: { base: { ref: { from: 'main' }, sha: { from: 'base-sha' } } } },
+  };
+  assert.equal(version(retargeted, needs, active), true);
+  for (const action of ['opened', 'synchronize', 'reopened']) {
+    const github = { event_name: 'pull_request', event: { action } };
+    for (const result of ['success', 'failure']) {
+      needs.changes.result = result;
+      assert.equal(version(github, needs, active), true, `${action}: title check ${result}`);
+      assert.equal(imageTest(github, needs, active), true, `${action}: title check ${result}`);
+    }
+  }
+  for (const event_name of ['push', 'schedule', 'workflow_dispatch']) {
+    assert.equal(version({ event_name, event: {} }, needs, active), true);
+  }
+  assert.equal(version(retargeted, needs, () => true), false);
+  needs.changes.outputs.test = 'false';
+  assert.equal(version(retargeted, needs, active), false);
+  needs.changes.outputs = {};
+  assert.equal(version({ event_name: 'push', event: {} }, needs, active), false);
+  needs.version.result = 'failure';
+  assert.equal(imageTest(edited, needs, active), false);
+  needs.version.result = 'skipped';
+  assert.equal(imageTest(edited, needs, active), false);
+  needs.version.result = 'success';
+  assert.equal(imageTest(edited, needs, () => true), false);
+  needs.version.outputs.has_build = 'false';
+  assert.equal(imageTest(edited, needs, active), false);
+});
+
 test('published image pulls authenticate with the workflow token before pulling', () => {
   const workflow = readFileSync(new URL('../.github/workflows/image.yaml', import.meta.url), 'utf8');
   const testJob = workflow.split('\n  test:\n')[1].split('\n  publish:\n')[0];
@@ -33,7 +86,7 @@ test('workflow builds only missing releases and publishes exact tags before alia
   const pull = testJob.split('\n      - ').find((step) => step.startsWith('name: Pull published image\n'));
   assert.match(pull, /tag="matomo-\$\{VERSION%%\.\*\}-image-\$line"/);
   assert.match(workflow, /build_versions="\$\(VERSIONS="\$versions" node \.github\/scripts\/image-release\.mjs plan\)"/);
-  assert.match(testJob, /if: needs\.version\.outputs\.has_build == 'true'/);
+  assert.match(testJob, /needs\.version\.outputs\.has_build == 'true'/);
   const publish = workflow.split('\n  publish:\n')[1];
   assert.match(publish, /if \[ "\$missing" != '\[\]' \]; then/);
   assert.ok(publish.indexOf('node .github/scripts/image-release.mjs plan') < publish.indexOf('--tag "$IMAGE:$release"'));
