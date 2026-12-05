@@ -3,6 +3,6 @@
   "private": true,
   "dependencies": {
     "conventional-changelog-conventionalcommits": "10.4.1",
-    "conventional-commits-parser": "6.4.0"
+    "conventional-commits-parser": "7.1.4"
   }
 }
