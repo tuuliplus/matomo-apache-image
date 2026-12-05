@@ -18,10 +18,11 @@ on:
   # Allow maintainers to retry a release check without replacing published releases.
   workflow_dispatch:
 
-# Only one main-branch release can check and publish tags at a time.
+# Serialize releases, but replace obsolete PR runs when commits are pushed or rebased.
 concurrency:
-  group: matomo-image-${{ github.event_name == 'pull_request' && github.ref || 'release' }}
-  cancel-in-progress: false
+  # Title/body checks must neither cancel nor wait behind code tests for the same PR.
+  group: matomo-image-${{ github.event_name == 'pull_request' && github.ref || 'release' }}${{ github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base == null && '-metadata' || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Start with read-only repository access; grant package access to release jobs.
 permissions:
@@ -63,7 +64,9 @@ jobs:
   # Resolve both versions once so a mid-run upstream release cannot split architectures.
   version:
     needs: changes
-    if: needs.changes.outputs.test == 'true'
+    # Title/body edits only recheck the squash message; changing the target branch still needs tests.
+    # An invalid title must not block code tests.
+    if: "!cancelled() && needs.changes.outputs.test == 'true' && (github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null)"
     permissions:
       contents: read
       packages: write
@@ -134,7 +137,8 @@ jobs:
   test:
     # Do not build until version selection has succeeded.
     needs: [changes, version]
-    if: needs.version.outputs.has_build == 'true'
+    # Test code even when the separate title check in changes fails.
+    if: "!cancelled() && needs.version.result == 'success' && needs.version.outputs.has_build == 'true'"
     # This job checks out source and can upload the already-tested architecture image.
     permissions:
       # Allow source checkout without granting repository writes.
