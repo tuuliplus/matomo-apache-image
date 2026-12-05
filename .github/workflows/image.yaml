@@ -1,5 +1,5 @@
 # Identify image validation/publishing runs in the Actions UI.
-name: Validate and Publish Images
+name: Test and publish images
 
 # Validate proposed changes and check daily for new Matomo releases.
 on:
