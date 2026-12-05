@@ -10,6 +10,39 @@ import { changeType, nextVersion } from '../.github/scripts/image-version.mjs';
 
 const script = fileURLToPath(new URL('../.github/scripts/image-changes.sh', import.meta.url));
 
+test('rebases replace obsolete PR tests without metadata edits interrupting them or releases', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/image.yaml', import.meta.url), 'utf8');
+  const concurrency = workflow.split('\nconcurrency:\n')[1].split('\npermissions:\n')[0];
+  const group = concurrency.match(/\n  group: (.+)/)[1];
+  const cancel = concurrency.match(/\n  cancel-in-progress: \$\{\{ (.+) \}\}/)[1];
+  const evaluate = (expression, github) => new Function('github', `return ${expression};`)(github);
+  const run = (github) => ({
+    group: group.replace(/\$\{\{ (.*?) \}\}/g, (_match, expression) => evaluate(expression, github)),
+    cancel: evaluate(cancel, github),
+  });
+  const pr = (action, changes = {}, ref = 'refs/pull/9/merge') => ({
+    event_name: 'pull_request', ref, event: { action, changes },
+  });
+  const opened = run(pr('opened'));
+  const rebased = run(pr('synchronize'));
+  assert.equal(rebased.group, opened.group);
+  assert.equal(rebased.cancel, true);
+  assert.notEqual(run(pr('synchronize', {}, 'refs/pull/10/merge')).group, rebased.group);
+  const title = run(pr('edited', { title: { from: 'Bump PHP' } }));
+  const body = run(pr('edited', { body: { from: '' } }));
+  assert.notEqual(title.group, rebased.group);
+  assert.equal(body.group, title.group);
+  assert.equal(title.cancel, true);
+  const retargeted = run(pr('edited', { base: { ref: { from: 'main' } } }));
+  assert.deepEqual(retargeted, rebased);
+  const release = run({ event_name: 'push', ref: 'refs/heads/main', event: {} });
+  assert.equal(release.cancel, false);
+  assert.notEqual(release.group, rebased.group);
+  for (const event_name of ['schedule', 'workflow_dispatch']) {
+    assert.deepEqual(run({ event_name, ref: 'refs/heads/main', event: {} }), release);
+  }
+});
+
 test('PR metadata edits recheck titles without rerunning code tests', () => {
   const workflow = readFileSync(new URL('../.github/workflows/image.yaml', import.meta.url), 'utf8');
   assert.match(workflow, /types: \[opened, synchronize, reopened, edited\]/);

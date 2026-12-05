@@ -18,10 +18,11 @@ on:
   # Allow maintainers to retry a release check without replacing published releases.
   workflow_dispatch:
 
-# Only one main-branch release can check and publish tags at a time.
+# Serialize releases, but replace obsolete PR runs when commits are pushed or rebased.
 concurrency:
-  group: matomo-image-${{ github.event_name == 'pull_request' && github.ref || 'release' }}
-  cancel-in-progress: false
+  # Title/body checks must neither cancel nor wait behind code tests for the same PR.
+  group: matomo-image-${{ github.event_name == 'pull_request' && github.ref || 'release' }}${{ github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base == null && '-metadata' || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Start with read-only repository access; grant package access to release jobs.
 permissions:
