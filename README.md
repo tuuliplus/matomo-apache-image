@@ -576,8 +576,11 @@ integration-tested on native GitHub-hosted runners. Once **all** new
 version/architecture combinations pass, the tested images are published as a
 multi-platform release. The workflow serializes release runs, checks for newer
 image changes before publishing, and does not rebuild after testing.
-Run-specific architecture tags let the separate publishing job assemble the
-exact images tested on each runner; they are not the combined release tags.
+The tested architecture images are transferred to the publishing job as
+workflow artifacts, retained for one day, rather than published with temporary
+tags. If a retry needs expired artifacts, rerun all jobs to recreate them.
+GHCR may still show untagged architecture manifests: these are part of the
+multi-platform release and must not be deleted while it is in use.
 
 For example, a release with Matomo `6.0.0` and image `0.1.0` has these tags:
 
@@ -598,7 +601,9 @@ The workflow tracks Matomo 5 and the current stable release, not every older
 patch or intermediate major. An older combination might never be published or
 receive new image updates. The workflow does not publish `latest` or
 unqualified Matomo version tags. Existing tags from older workflows are not
-deleted automatically; see GitHub's
+deleted automatically. In particular, older architecture tags may refer to
+images needed by a multi-platform release, so do not delete their package
+versions without checking those references. See GitHub's
 [package deletion instructions](https://docs.github.com/github/managing-packages-with-github-packages/deleting-a-package).
 
 A new release pulls the pinned PHP tag and installs current Debian packages
