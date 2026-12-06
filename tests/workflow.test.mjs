@@ -96,19 +96,13 @@ test('PR metadata edits recheck titles without rerunning code tests', () => {
   assert.equal(imageTest(edited, needs, active), false);
 });
 
-test('published image pulls authenticate with the workflow token before pulling', () => {
+test('test-only runs pull public images without registry authentication', () => {
   const workflow = readFileSync(new URL('../.github/workflows/image.yaml', import.meta.url), 'utf8');
   const testJob = workflow.split('\n  test:\n')[1].split('\n  publish:\n')[0];
   const steps = testJob.split('\n      - ');
   const pullIndex = steps.findIndex((step) => step.startsWith('name: Pull published image\n'));
-  const loginIndex = steps.findIndex((step) => step.startsWith('uses: &login docker/login-action@'));
-  assert.ok(loginIndex > 0 && loginIndex < pullIndex, 'GHCR login must precede the published image pull');
-  const login = steps[loginIndex];
-  assert.match(login, /if: needs\.changes\.outputs\.build != 'true'/);
-  assert.match(login, /registry: ghcr\.io/);
-  assert.match(login, /username: \$\{\{ github\.actor \}\}/);
-  assert.match(login, /password: \$\{\{ secrets\.GITHUB_TOKEN \}\}/);
-  assert.match(testJob, /packages: read/);
+  assert.ok(pullIndex > 0);
+  assert.doesNotMatch(testJob, /docker\/login-action|packages: read/);
   const save = steps.find((step) => step.startsWith('name: Save tested architecture image\n'));
   assert.match(save, /if: needs\.changes\.outputs\.build == 'true' && github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/main'/);
   assert.match(save, /docker save .* matomo-apache-image:test/);
@@ -125,13 +119,10 @@ test('workflow builds only missing releases and publishes exact tags before alia
   assert.match(workflow, /build_versions="\$\(VERSIONS="\$versions" node \.github\/scripts\/image-release\.mjs plan\)"/);
   assert.match(testJob, /needs\.version\.outputs\.has_build == 'true'/);
   const publish = workflow.split('\n  publish:\n')[1];
-  const releaseCheck = publish.split('\n      - ').find((step) => step.startsWith('name: Check whether this release needs publishing\n'));
-  assert.match(releaseCheck, /env:\n(?:          .*\n)*          IMAGE_VERSION: \$\{\{ needs\.version\.outputs\.image_version \}\}/);
-  assert.match(publish, /MISSING: \$\{\{ steps\.release\.outputs\.missing \}\}/);
-  assert.match(publish, /if \[ "\$MISSING" = true \]; then/);
+  assert.match(publish, /if \[ "\$missing" != '\[\]' \]; then/);
   assert.ok(publish.indexOf('buildah manifest push --all') < publish.indexOf('node .github/scripts/image-release.mjs aliases'));
-  assert.match(publish, /name: image-\$\{\{ matrix\.version\.version \}\}-\$\{\{ needs\.version\.outputs\.image_version \}\}-amd64/);
-  assert.match(publish, /name: image-\$\{\{ matrix\.version\.version \}\}-\$\{\{ needs\.version\.outputs\.image_version \}\}-arm64/);
+  assert.match(publish, /pattern: image-\*-\$\{\{ needs\.version\.outputs\.image_version \}\}-\*/);
+  assert.match(publish, /if: steps\.superseded\.outputs\.build == 'false' && needs\.version\.outputs\.has_build == 'true'/);
 });
 
 test('only missing Matomo and image combinations need builds', () => {
@@ -231,7 +222,7 @@ test('registry manifest lookup requires a valid digest', async () => {
   await assert.rejects(invalid.digest('release'), /Missing GHCR manifest digest/);
 });
 
-test('publication never recreates an existing release and can repair its aliases', (t) => {
+test('publication processes Matomo 5 before current and repairs existing releases', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'matomo-publish-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const workflow = readFileSync(new URL('../.github/workflows/image.yaml', import.meta.url), 'utf8');
@@ -239,33 +230,54 @@ test('publication never recreates an existing release and can repair its aliases
   const script = step.split('        run: |\n')[1].split('\n').map((line) => line.replace(/^          /, '')).join('\n');
   writeFileSync(join(dir, 'node'), `#!/bin/sh
 case "$2" in
-  plan) printf '%s\\n' "$MISSING" ;;
-  aliases) printf '%s\\n' 'matomo-6-image-0.1 matomo-6.0.1-image-0.1.0' ;;
+  plan)
+    case "$VERSIONS:$MISSING" in
+      *5.14.3*:5|*6.0.1*:6|*:both) printf '%s\\n' '[{}]' ;;
+      *) printf '%s\\n' '[]' ;;
+    esac ;;
+  aliases) printf '%s\\n' "alias-$MATOMO_VERSION matomo-$MATOMO_VERSION-image-0.1.0" ;;
   *) exit 1 ;;
 esac
 `, { mode: 0o755 });
   writeFileSync(join(dir, 'docker'), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS"\n', { mode: 0o755 });
-  writeFileSync(join(dir, 'buildah'), '#!/bin/sh\nprintf "buildah %s\\n" "$*" >> "$CALLS"\n', { mode: 0o755 });
-  const run = (missing) => {
+  writeFileSync(join(dir, 'buildah'), '#!/bin/sh\nprintf "buildah %s\\n" "$*" >> "$CALLS"\ncase "$FAIL:$*" in 5:*5.14.3*) exit 1 ;; esac\n', { mode: 0o755 });
+  const run = (missing, fail = '') => {
     const calls = join(dir, 'calls');
     writeFileSync(calls, '');
-    execFileSync('bash', ['-e', '-c', script], {
+    const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
       cwd: dir,
       env: {
-        ...process.env, PATH: `${dir}:${process.env.PATH}`, CALLS: calls, MISSING: missing, RUNNER_TEMP: '/tmp/runner',
-        IMAGE: 'ghcr.io/owner/image', VERSION: '6.0.1', IMAGE_VERSION: '0.1.0',
+        ...process.env, PATH: `${dir}:${process.env.PATH}`, CALLS: calls, MISSING: missing, FAIL: fail, RUNNER_TEMP: '/tmp/runner',
+        IMAGE: 'ghcr.io/owner/image', IMAGE_VERSION: '0.1.0',
+        VERSIONS: JSON.stringify([{ version: '6.0.1', current: true }, { version: '5.14.3', current: false }]),
         GITHUB_RUN_NUMBER: '10', GITHUB_RUN_ATTEMPT: '1',
       },
     });
-    return readFileSync(calls, 'utf8');
+    return { status: result.status, calls: readFileSync(calls, 'utf8') };
   };
-  const existing = run('false');
+  const existingResult = run('none');
+  assert.equal(existingResult.status, 0);
+  const existing = existingResult.calls;
   assert.doesNotMatch(existing, /buildah/);
-  assert.match(existing, /create --tag ghcr\.io\/owner\/image:matomo-6-image-0\.1 ghcr\.io\/owner\/image:matomo-6\.0\.1-image-0\.1\.0/);
-  const fresh = run('true');
-  assert.match(fresh, /buildah manifest add localhost\/matomo-release docker-archive:\/tmp\/runner\/amd64\/image\.tar/);
-  assert.match(fresh, /buildah manifest add localhost\/matomo-release docker-archive:\/tmp\/runner\/arm64\/image\.tar/);
-  assert.match(fresh, /buildah manifest push --all localhost\/matomo-release docker:\/\/ghcr\.io\/owner\/image:matomo-6\.0\.1-image-0\.1\.0/);
+  assert.match(existing, /create --tag ghcr\.io\/owner\/image:alias-6\.0\.1 ghcr\.io\/owner\/image:matomo-6\.0\.1-image-0\.1\.0/);
+  const freshResult = run('both');
+  assert.equal(freshResult.status, 0);
+  const fresh = freshResult.calls;
+  assert.match(fresh, /buildah manifest add localhost\/matomo-release-5\.14\.3 docker-archive:\/tmp\/runner\/images\/image-5\.14\.3-0\.1\.0-amd64\/image\.tar/);
+  assert.match(fresh, /buildah manifest add localhost\/matomo-release-6\.0\.1 docker-archive:\/tmp\/runner\/images\/image-6\.0\.1-0\.1\.0-arm64\/image\.tar/);
+  const five = fresh.indexOf('buildah manifest push --all localhost/matomo-release-5.14.3');
+  const six = fresh.indexOf('buildah manifest push --all localhost/matomo-release-6.0.1');
+  assert.ok(five >= 0 && six > five);
+  for (const [missing, present, absent] of [['5', '5.14.3', '6.0.1'], ['6', '6.0.1', '5.14.3']]) {
+    const result = run(missing);
+    assert.equal(result.status, 0);
+    const calls = result.calls;
+    assert.ok(calls.includes(`buildah manifest push --all localhost/matomo-release-${present}`));
+    assert.ok(!calls.includes(`buildah manifest push --all localhost/matomo-release-${absent}`));
+  }
+  const failed = run('both', '5');
+  assert.notEqual(failed.status, 0);
+  assert.doesNotMatch(failed.calls, /matomo-release-6\.0\.1/);
 });
 
 test('reservation is retryable and rejects a tag on unrelated history', (t) => {

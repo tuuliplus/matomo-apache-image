@@ -14,8 +14,7 @@ ghcr.io/tuuliplus/matomo-apache-image:matomo-5-image-0.1
 Tags identify Matomo's version separately from this image's version. The image
 is in initial development; compatibility within its `0.1` line is best effort,
 not guaranteed. Images are published after CI passes, not simply because an
-upstream tag exists. The publishing workflow must first be pushed to `main`;
-the registry is not populated by a local build.
+upstream tag exists, so a new Matomo release may not be available immediately.
 
 ## Contents
 
@@ -45,14 +44,15 @@ want to use the example stack:
 
 ## Quick Start
 
-Copy [example/.env.example](./example/.env.example) and replace the password placeholders with
-two different, strong passwords:
+The Quick Start uses the files in the [example folder](./example/). Run all
+commands in this section from that folder. First, copy the environment file:
 
 ```sh
 cd example
 cp .env.example .env
 ```
 
+Replace the password placeholders in `.env` with two different, strong passwords.
 The example `.env` sets the required `MATOMO_ARCHIVE_SCHEDULE` to every five
 minutes. Change it there to use another supported cron schedule; production
 deployments may prefer a less frequent schedule to reduce load.
@@ -499,8 +499,8 @@ state.
 
 ## Testing
 
-Install the release tooling and run the unit tests with Node.js 18 or newer and
-Git. The version-history tests require the full repository history.
+Install the release tooling and run the unit tests with Node.js 22 or newer,
+Git and `jq`. The version-history tests require the full repository history.
 The image integration tests require `sh`,
 Docker or Podman with image-build support, a compatible Compose command, `curl`
 and `openssl`. For Podman, build the test image with Podman before running the
@@ -613,7 +613,8 @@ Editing a pull request title or description rechecks the proposed squash
 message without rerunning version selection, image builds or tests. Opening,
 reopening, pushing commits or changing the target branch of a pull request still
 runs the relevant tests, even if its title is not yet valid. The required
-**changes** check stays failed until the title is corrected.
+**Check changes and pull request title** check stays failed until the title is
+corrected.
 
 Pushing or rebasing PR commits cancels obsolete runs for that PR so the new
 commit does not wait for the old test matrix to finish. Title and description
@@ -652,7 +653,9 @@ For each new combination, `linux/amd64` and `linux/arm64` are built and
 integration-tested on native GitHub-hosted runners. Once **all** new
 version/architecture combinations pass, the tested images are published as a
 multi-platform release. The workflow serializes release runs, checks for newer
-image changes before publishing, and does not rebuild after testing.
+image changes before publishing, and does not rebuild after testing. When both
+series have new releases, it publishes Matomo 5 first and the current release
+second so the current release appears newest in GHCR.
 The tested architecture images are transferred to the publishing job as
 workflow artifacts, retained for one day, rather than published with temporary
 tags. If a retry needs expired artifacts, rerun all jobs to recreate them.
@@ -677,11 +680,8 @@ Matomo itself.
 The workflow tracks Matomo 5 and the current stable release, not every older
 patch or intermediate major. An older combination might never be published or
 receive new image updates. The workflow does not publish `latest` or
-unqualified Matomo version tags. Existing tags from older workflows are not
-deleted automatically. In particular, older architecture tags may refer to
-images needed by a multi-platform release, so do not delete their package
-versions without checking those references. See GitHub's
-[package deletion instructions](https://docs.github.com/github/managing-packages-with-github-packages/deleting-a-package).
+unqualified Matomo version tags. If only Matomo 5 has a new release, it can
+appear newest in GHCR; select a tag explicitly rather than relying on that display.
 
 A new release pulls the pinned PHP tag and installs current Debian packages
 needed for the build. Consequently, two Matomo releases with the same image
@@ -695,11 +695,11 @@ Conventional Commit message.
 Test or example changes run against the published Matomo 5 and current-major
 images without publishing replacements. The integration test still builds a
 temporary derivative image to check upgrade behavior. Unrelated changes, such
-as README edits, do not run image tests or publish images. Test-only runs
-authenticate to GHCR with `GITHUB_TOKEN`; fork pull requests may lack access to
-private packages. Third-party actions are commit-pinned, and Dependabot proposes
-updates. The workflow requests package write access for release checks and
-publishing, and repository write access only for version reservations.
+as README edits, do not run image tests or publish images. Test-only runs pull
+the public images without authentication. Third-party actions are commit-pinned,
+and Dependabot proposes updates. The workflow requests package write access for
+release checks and publishing, and repository write access only for version
+reservations.
 
 After pushing this project:
 
@@ -709,10 +709,11 @@ After pushing this project:
    edit that message and must preserve the intended title and breaking-change
    footer. See GitHub's [squash merge settings](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/configuring-commit-squashing-for-pull-requests).
 2. In **Settings > Branches**, protect `main`: require a pull request and
-   require the workflow's **changes** status check. Run the workflow on a pull
-   request first if the check is not yet available to select. This check already
-   validates Conventional Commit titles for image changes; it does not check
-   titles for unrelated changes or guarantee the final edited squash message.
+   require the workflow's **Check changes and pull request title** status check.
+   Run the workflow on a pull request first if the check is not yet available to
+   select. This check already validates Conventional Commit titles for image
+   changes; it does not check titles for unrelated changes or guarantee the
+   final edited squash message.
    Consider restricting bypasses so these requirements apply to maintainers too.
    See GitHub's [branch protection instructions](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/managing-a-branch-protection-rule).
 3. GitHub creates `GITHUB_TOKEN` for each job; there is no existing token to
@@ -723,12 +724,9 @@ After pushing this project:
    protection rules must also allow the workflow to create `image-v*` tags.
    See GitHub's [token permissions guide](https://docs.github.com/en/actions/tutorials/authenticate-with-github_token).
 4. Run the workflow on `main` (or let the push trigger it).
-5. If anonymous pulls are needed, set the new GHCR package's visibility to
-   **Public** in the package settings; GHCR packages can initially be private
-   even for a public repository. CI does not require public visibility.
-6. Verify a pull of a published combined tag, for example
+5. Verify an anonymous pull of a published combined tag, for example
    `ghcr.io/tuuliplus/matomo-apache-image:matomo-6.0.0-image-0.1.0` if that
-   combination was selected, authenticating first if the package remains private.
+   combination was selected.
 
 GitHub schedules can be delayed and are disabled after prolonged inactivity in
 public repositories. Monitor workflow failures and scheduled-run activity.
