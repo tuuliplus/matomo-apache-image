@@ -598,23 +598,26 @@ database security, TLS, backups and timely updates remain operator responsibilit
 
 ## Release Automation
 
-The GitHub Actions workflow checks pull requests and `main` pushes for relevant
-changes. Changes to the Dockerfile, image files, build context rules, license,
-workflow, or release scripts build and test images. Changes to image contents
-are versioned from [Conventional Commit](https://www.conventionalcommits.org/en/v1.0.0/)
+The GitHub Actions workflows check pull requests, merge queue commits and `main`
+pushes for relevant changes. Changes to the Dockerfile, image files, build context
+rules, license, workflows, or release scripts build and test images. Changes to
+image contents are versioned from [Conventional Commit](https://www.conventionalcommits.org/en/v1.0.0/)
 messages on the first-parent history of `main`. Squash-merge pull requests and
-make the squash commit message describe the whole image change. CI checks the
-pull request title when image contents change; ensure the final squash message
+make the squash commit message describe the whole change. CI requires a
+Conventional Commit title for every pull request, including documentation-only
+changes; ensure the final squash message
 uses that title too. For a breaking change, use `!` in the title (for example,
 `feat!: remove an option`), or include a `BREAKING CHANGE:` footer in the final
 commit message. Maintainers are responsible for marking breaking changes.
 
 Editing a pull request title or description rechecks the proposed squash
-message without rerunning version selection, image builds or tests. Opening,
-reopening, pushing commits or changing the target branch of a pull request still
-runs the relevant tests, even if its title is not yet valid. The required
-**Check changes and pull request title** check stays failed until the title is
-corrected.
+message in a separate workflow without changing the image test result or
+rerunning version selection, image builds or tests. Opening, reopening or pushing
+commits runs the relevant tests, even if the title is not yet valid. The required
+**Check pull request title** check stays failed until the title is corrected.
+After changing a PR's target branch, push a new commit to test against the new
+base. Merge queues automatically test the combined commit against the queue's
+base, without publishing images.
 
 Pushing or rebasing PR commits cancels obsolete runs for that PR so the new
 commit does not wait for the old test matrix to finish. Title and description
@@ -709,11 +712,17 @@ After pushing this project:
    edit that message and must preserve the intended title and breaking-change
    footer. See GitHub's [squash merge settings](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/configuring-commit-squashing-for-pull-requests).
 2. In **Settings > Branches**, protect `main`: require a pull request and
-   require the workflow's **Check changes and pull request title** status check.
-   Run the workflow on a pull request first if the check is not yet available to
-   select. This check already validates Conventional Commit titles for image
-   changes; it does not check titles for unrelated changes or guarantee the
-   final edited squash message.
+   require **Image tests** and **Check pull request title** as status checks.
+   Run the workflows on a pull request first if the checks are not yet available
+   to select. **Image tests** waits for version selection and every test matrix
+   job, fails if required validation fails or is cancelled, and passes without
+   image tests for unrelated changes. Require this stable check, not **Check image
+   changes** or the individual version/architecture checks. The title check
+   validates Conventional Commit titles for every pull request, including
+   unrelated changes, but cannot guarantee the final edited squash message.
+   Both required checks run for merge queues too. Without a merge queue, also
+   require branches to be up to date before merging so checks cover the current
+   target branch.
    Consider restricting bypasses so these requirements apply to maintainers too.
    See GitHub's [branch protection instructions](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/managing-a-branch-protection-rule).
 3. GitHub creates `GITHUB_TOKEN` for each job; there is no existing token to
