@@ -23,7 +23,7 @@ function imageChanged(base, head) {
 export function changeType(message) {
   const parsed = parser.parse(message);
   if (!message.split('\n')[0].trim() || !parsed.type || !parsed.subject?.trim()) {
-    throw new Error('Image changes require a Conventional Commit message');
+    throw new Error('Expected a Conventional Commit message');
   }
   if (parsed.notes.length) return 'breaking';
   return parsed.type.toLowerCase() === 'feat' ? 'minor' : 'patch';
@@ -76,10 +76,7 @@ export function resolveImageVersion(head) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (process.argv[2] === 'check-pr') {
-    if (!process.env.BASE_SHA || !process.env.HEAD_SHA) throw new Error('Both PR commits are required');
-    if (imageChanged(process.env.BASE_SHA, process.env.HEAD_SHA)) {
-      changeType(`${process.env.PR_TITLE ?? ''}\n\n${process.env.PR_BODY ?? ''}`);
-    }
+    changeType(`${process.env.PR_TITLE ?? ''}\n\n${process.env.PR_BODY ?? ''}`);
   } else if (process.argv[2] === 'version') {
     console.log(resolveImageVersion(process.env.HEAD_SHA || 'HEAD'));
   } else {

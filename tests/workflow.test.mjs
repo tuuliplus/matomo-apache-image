@@ -10,10 +10,10 @@ import { changeType, nextVersion } from '../.github/scripts/image-version.mjs';
 
 const script = fileURLToPath(new URL('../.github/scripts/image-changes.sh', import.meta.url));
 
-test('rebases replace obsolete PR tests without metadata edits interrupting them or releases', () => {
+test('PR and merge queue tests replace obsolete runs without interrupting releases', () => {
   const workflow = readFileSync(new URL('../.github/workflows/image.yaml', import.meta.url), 'utf8');
   const concurrency = workflow.split('\nconcurrency:\n')[1].split('\npermissions:\n')[0];
-  const group = concurrency.match(/\n  group: (.+)/)[1];
+  const group = concurrency.match(/^  group: (.+)/m)[1];
   const cancel = concurrency.match(/\n  cancel-in-progress: \$\{\{ (.+) \}\}/)[1];
   const evaluate = (expression, github) => new Function('github', `return ${expression};`)(github);
   const run = (github) => ({
@@ -28,16 +28,13 @@ test('rebases replace obsolete PR tests without metadata edits interrupting them
   assert.equal(rebased.group, opened.group);
   assert.equal(rebased.cancel, true);
   assert.notEqual(run(pr('synchronize', {}, 'refs/pull/10/merge')).group, rebased.group);
-  const title = run(pr('edited', { title: { from: 'Bump PHP' } }));
-  const body = run(pr('edited', { body: { from: '' } }));
-  assert.notEqual(title.group, rebased.group);
-  assert.equal(body.group, title.group);
-  assert.equal(title.cancel, true);
-  const retargeted = run(pr('edited', { base: { ref: { from: 'main' } } }));
-  assert.deepEqual(retargeted, rebased);
+  const queue = run({ event_name: 'merge_group', ref: 'refs/heads/gh-readonly-queue/main/pr-9', event: {} });
+  assert.equal(queue.cancel, true);
+  assert.notEqual(queue.group, rebased.group);
   const release = run({ event_name: 'push', ref: 'refs/heads/main', event: {} });
   assert.equal(release.cancel, false);
   assert.notEqual(release.group, rebased.group);
+  assert.notEqual(release.group, queue.group);
   for (const event_name of ['schedule', 'workflow_dispatch']) {
     assert.deepEqual(run({ event_name, ref: 'refs/heads/main', event: {} }), release);
   }
@@ -45,9 +42,18 @@ test('rebases replace obsolete PR tests without metadata edits interrupting them
 
 test('PR metadata edits recheck titles without rerunning code tests', () => {
   const workflow = readFileSync(new URL('../.github/workflows/image.yaml', import.meta.url), 'utf8');
-  assert.match(workflow, /types: \[opened, synchronize, reopened, edited\]/);
-  const changes = workflow.split('\n  changes:\n')[1].split('\n  version:\n')[0];
-  assert.match(changes, /name: Check pull request title\n        if: github\.event_name == 'pull_request' && steps\.changes\.outputs\.build == 'true'/);
+  const titleWorkflow = readFileSync(new URL('../.github/workflows/pr-title.yaml', import.meta.url), 'utf8');
+  assert.match(workflow, /pull_request:\n    types: \[opened, synchronize, reopened\]/);
+  assert.match(titleWorkflow, /pull_request:\n    types: \[opened, synchronize, reopened, edited\]/);
+  assert.doesNotMatch(titleWorkflow, /name: Image tests|node --test|tests\/image\.sh/);
+  assert.match(titleWorkflow, /name: Check pull request title\n        if: github\.event_name == 'pull_request'\n        env:/);
+  assert.doesNotMatch(titleWorkflow, /steps\.changes|image-changes\.sh/);
+  for (const source of [workflow, titleWorkflow]) {
+    assert.match(source, /merge_group:\n    types: \[checks_requested\]/);
+  }
+  const titleGroup = titleWorkflow.match(/\n  group: (.+)/)[1];
+  assert.match(titleGroup, /^matomo-pr-title-/);
+  assert.doesNotMatch(workflow.match(/\n  group: (.+)/)[1], /matomo-pr-title-/);
 
   const condition = (job) => {
     const expression = workflow.split(`\n  ${job}:\n`)[1].match(/\n    if: "([^"]+)"/)[1];
@@ -61,39 +67,91 @@ test('PR metadata edits recheck titles without rerunning code tests', () => {
     version: { result: 'success', outputs: { has_build: 'true' } },
   };
   const active = () => false;
-  const edited = { event_name: 'pull_request', event: { action: 'edited', changes: {} } };
-  for (const changes of [{ title: { from: 'Bump PHP' } }, { body: { from: '' } }]) {
-    assert.equal(version({ ...edited, event: { ...edited.event, changes } }, needs, active), false);
-  }
-  const retargeted = {
-    ...edited,
-    event: { ...edited.event, changes: { base: { ref: { from: 'main' }, sha: { from: 'base-sha' } } } },
-  };
-  assert.equal(version(retargeted, needs, active), true);
-  for (const action of ['opened', 'synchronize', 'reopened']) {
-    const github = { event_name: 'pull_request', event: { action } };
-    for (const result of ['success', 'failure']) {
+  for (const event_name of ['pull_request', 'merge_group', 'push', 'schedule', 'workflow_dispatch']) {
+    const github = { event_name, event: {} };
+    for (const result of ['success', 'failure', 'cancelled', 'skipped']) {
       needs.changes.result = result;
-      assert.equal(version(github, needs, active), true, `${action}: title check ${result}`);
-      assert.equal(imageTest(github, needs, active), true, `${action}: title check ${result}`);
+      assert.equal(version(github, needs, active), result === 'success', `${event_name}: changes ${result}`);
     }
+    needs.changes.result = 'success';
+    assert.equal(imageTest(github, needs, active), true);
+    assert.equal(version(github, needs, () => true), false);
   }
-  for (const event_name of ['push', 'schedule', 'workflow_dispatch']) {
-    assert.equal(version({ event_name, event: {} }, needs, active), true);
-  }
-  assert.equal(version(retargeted, needs, () => true), false);
+  const github = { event_name: 'pull_request', event: {} };
   needs.changes.outputs.test = 'false';
-  assert.equal(version(retargeted, needs, active), false);
+  assert.equal(version(github, needs, active), false);
   needs.changes.outputs = {};
   assert.equal(version({ event_name: 'push', event: {} }, needs, active), false);
   needs.version.result = 'failure';
-  assert.equal(imageTest(edited, needs, active), false);
+  assert.equal(imageTest(github, needs, active), false);
   needs.version.result = 'skipped';
-  assert.equal(imageTest(edited, needs, active), false);
+  assert.equal(imageTest(github, needs, active), false);
   needs.version.result = 'success';
-  assert.equal(imageTest(edited, needs, () => true), false);
+  assert.equal(imageTest(github, needs, () => true), false);
   needs.version.outputs.has_build = 'false';
-  assert.equal(imageTest(edited, needs, active), false);
+  assert.equal(imageTest(github, needs, active), false);
+});
+
+test('the stable image check rejects failed, cancelled or unexpectedly skipped validation', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/image.yaml', import.meta.url), 'utf8');
+  const gate = workflow.split('\n  test-result:\n')[1].split('\n  reserve:\n')[0];
+  assert.match(gate, /needs: \[changes, version, test\]\n    if: always\(\)/);
+  const script = gate.split('        run: |\n')[1].split('\n  #')[0]
+    .split('\n').map((line) => line.replace(/^          /, '')).join('\n');
+  const run = (changes, required, version, hasBuild, tests) => spawnSync('sh', ['-e', '-c', script], {
+    env: {
+      ...process.env, CHANGES_RESULT: changes, TEST_REQUIRED: required,
+      VERSION_RESULT: version, HAS_BUILD: hasBuild, TEST_RESULT: tests,
+    },
+    encoding: 'utf8',
+  });
+  for (const args of [
+    ['success', 'false', 'skipped', '', 'skipped'], // Documentation-only PR.
+    ['success', 'true', 'success', 'true', 'success'], // All matrix jobs passed.
+    ['success', 'true', 'success', 'false', 'skipped'], // Release already published.
+  ]) {
+    assert.equal(run(...args).status, 0, args.join(', '));
+  }
+  for (const args of [
+    ...['failure', 'cancelled', 'skipped'].map((result) => [result, 'false', 'skipped', '', 'skipped']),
+    ...['failure', 'cancelled', 'skipped'].map((result) => ['success', 'true', result, '', 'skipped']),
+    ...['failure', 'cancelled', 'skipped'].map((result) => ['success', 'true', 'success', 'true', result]),
+    ['success', '', 'skipped', '', 'skipped'],
+    ['success', 'true', 'success', '', 'skipped'],
+    ['success', 'false', 'failure', '', 'skipped'],
+  ]) {
+    const result = run(...args);
+    assert.notEqual(result.status, 0, args.join(', '));
+    assert.match(result.stderr, /Image validation failed/);
+  }
+  const reserve = workflow.split('\n  reserve:\n')[1].split('\n  publish:\n')[0];
+  assert.match(reserve, /needs\.test-result\.result == 'success'/);
+  assert.match(reserve, /needs: \[changes, version, test-result\]/);
+});
+
+test('merge queue validation compares the combined commit with its base and cannot reserve releases', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/image.yaml', import.meta.url), 'utf8');
+  const github = {
+    event_name: 'merge_group',
+    ref: 'refs/heads/gh-readonly-queue/main/pr-9',
+    sha: 'queue-head',
+    event: { merge_group: { base_sha: 'queue-base' } },
+  };
+  const evaluate = (expression) => new Function('github', `return ${expression};`)(github);
+  const changes = workflow.split('\n  changes:\n')[1].split('\n  version:\n')[0];
+  const version = workflow.split('\n  version:\n')[1].split('\n  test:\n')[0];
+  const envValue = (job, key) => evaluate(job.match(new RegExp(`${key}: \\$\\{\\{ (.+) \\}\\}`))[1]);
+  assert.equal(envValue(changes, 'BASE_SHA'), 'queue-base');
+  assert.equal(envValue(changes, 'HEAD_SHA'), 'queue-head');
+  assert.equal(envValue(version, 'HEAD_SHA'), 'queue-base');
+  assert.equal(envValue(version, 'PUBLISH'), false);
+  const reserve = workflow.split('\n  reserve:\n')[1].split('\n  publish:\n')[0];
+  const condition = reserve.match(/\n    if: (.+)/)[1].replaceAll('needs.test-result', 'needs.testResult');
+  const needs = {
+    changes: { outputs: { build: 'true' } },
+    testResult: { result: 'success' },
+  };
+  assert.equal(new Function('github', 'needs', 'always', `return ${condition};`)(github, needs, () => true), false);
 });
 
 test('test-only runs pull public images without registry authentication', () => {
@@ -333,6 +391,25 @@ test('conventional messages select the strongest compatible version bump', () =>
   assert.equal(nextVersion('1.2.3', 'breaking'), '2.0.0');
 });
 
+test('PR titles require Conventional Commits without inspecting changed files', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'matomo-title-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const versionScript = fileURLToPath(new URL('../.github/scripts/image-version.mjs', import.meta.url));
+  const check = (title) => spawnSync('node', [versionScript, 'check-pr'], {
+    cwd: dir,
+    env: { ...process.env, BASE_SHA: '', HEAD_SHA: '', PR_TITLE: title, PR_BODY: '' },
+    encoding: 'utf8',
+  });
+  for (const title of ['docs: clarify deployment', 'ci: update workflow', 'feat: add feature']) {
+    const result = check(title);
+    assert.equal(result.status, 0, result.stderr);
+  }
+  for (const title of ['clarify deployment', 'docs:', '']) {
+    const result = check(title);
+    assert.notEqual(result.status, 0, title);
+  }
+});
+
 test('versions follow reserved tags and unreleased image commits', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'matomo-version-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -355,7 +432,6 @@ test('versions follow reserved tags and unreleased image commits', (t) => {
   assert.equal(version(), '0.1.0');
   git('tag', 'image-v0.1.0');
   assert.equal(version(), '0.1.0');
-  const base = git('rev-parse', 'HEAD');
   commit('Dockerfile', 'changed\n', 'fix: repair image');
   assert.equal(version(), '0.1.1');
   commit('README.md', 'changed\n', 'feat: document image');
@@ -367,13 +443,6 @@ test('versions follow reserved tags and unreleased image commits', (t) => {
   commit('Dockerfile', 'another change\n', 'fix!: remove option');
   assert.equal(version(), '0.3.0');
   assert.equal(version(), '0.3.0');
-  const head = git('rev-parse', 'HEAD');
-  const check = (title) => spawnSync('node', [versionScript, 'check-pr'], {
-    cwd: dir,
-    env: { ...process.env, BASE_SHA: base, HEAD_SHA: head, PR_TITLE: title },
-  });
-  assert.equal(check('feat: add feature').status, 0);
-  assert.notEqual(check('add feature').status, 0);
   commit('Dockerfile', 'invalid\n', 'not conventional');
   assert.notEqual(spawnSync('node', [versionScript, 'version'], {
     cwd: dir, env: { ...process.env, HEAD_SHA: '' },
@@ -418,6 +487,7 @@ test('change detection distinguishes image, test, example and unrelated changes'
     ['LICENSE', build],
     ['.dockerignore', build],
     ['.github/workflows/image.yaml', build],
+    ['.github/workflows/pr-title.yaml', build],
     ['.github/scripts/image-changes.sh', build],
     ['package.json', build],
     ['package-lock.json', build],
@@ -426,6 +496,7 @@ test('change detection distinguishes image, test, example and unrelated changes'
     const head = commit(path, 'changed');
     check(base, head, expected);
     check(base, head, expected, 'pull_request');
+    check(base, head, expected, 'merge_group');
     base = head;
   }
 
@@ -433,6 +504,7 @@ test('change detection distinguishes image, test, example and unrelated changes'
   commit('image/config.php', 'changed again');
   let head = commit('README.md', 'changed again');
   check(beforeMultipleCommits, head, build);
+  check(beforeMultipleCommits, head, build, 'merge_group');
   check(head, head, none);
   git('rm', '-q', 'image/config.php');
   git('commit', '-qm', 'delete image file');
