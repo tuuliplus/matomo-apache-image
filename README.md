@@ -268,7 +268,7 @@ updated. To enable a module, build a small image on top of this one and run
 `a2enmod` at build time:
 
 ```dockerfile
-FROM ghcr.io/tuuliplus/matomo-apache-image:6.0.0
+FROM ghcr.io/tuuliplus/matomo-apache-image:matomo-6.0.0-image-0.1.0
 RUN a2enmod rewrite
 ```
 
