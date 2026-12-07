@@ -5,8 +5,10 @@ name: Test and publish images
 on:
   # Test unmerged contributions without publishing images.
   pull_request:
-    # Recheck the proposed squash message when its title or body changes.
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened]
+  # Required checks must also run on the merge queue's combined commit.
+  merge_group:
+    types: [checks_requested]
   # Publish code/configuration changes only after they reach the production branch.
   push:
     # Keep feature-branch pushes from moving public image tags.
@@ -20,9 +22,8 @@ on:
 
 # Serialize releases, but replace obsolete PR runs when commits are pushed or rebased.
 concurrency:
-  # Title/body checks must neither cancel nor wait behind code tests for the same PR.
-  group: matomo-image-${{ github.event_name == 'pull_request' && github.ref || 'release' }}${{ github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base == null && '-metadata' || '' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: matomo-image-${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && github.ref || 'release' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 # Start with read-only repository access; grant package access to release jobs.
 permissions:
@@ -33,7 +34,7 @@ permissions:
 jobs:
   # Distinguish image changes from changes that only need validation.
   changes:
-    name: Check changes and pull request title
+    name: Check image changes
     runs-on: ubuntu-24.04
     outputs:
       build: ${{ steps.changes.outputs.build }}
@@ -47,28 +48,15 @@ jobs:
       - id: changes
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
           HEAD_SHA: ${{ github.sha }}
         run: sh .github/scripts/image-changes.sh
-      - name: Install release tooling
-        if: github.event_name == 'pull_request' && steps.changes.outputs.build == 'true'
-        run: npm ci --ignore-scripts
-      - name: Check pull request title
-        if: github.event_name == 'pull_request' && steps.changes.outputs.build == 'true'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.sha }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_BODY: ${{ github.event.pull_request.body }}
-        run: node .github/scripts/image-version.mjs check-pr
 
   # Resolve both versions once so a mid-run upstream release cannot split architectures.
   version:
     name: Select image versions
     needs: changes
-    # Title/body edits only recheck the squash message; changing the target branch still needs tests.
-    # An invalid title must not block code tests.
-    if: "!cancelled() && needs.changes.outputs.test == 'true' && (github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null)"
+    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.test == 'true'"
     permissions:
       contents: read
       packages: write
@@ -105,11 +93,11 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BUILD_IMAGE: ${{ needs.changes.outputs.build }}
           PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
-          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.sha }}
         # Resolve the selected release and expose it using GitHub's job-output protocol.
         run: |
           # Image-changing PRs test deterministic baselines; published-image tests follow current majors.
-          if [ "$EVENT_NAME" = pull_request ] && [ "$BUILD_IMAGE" = true ]; then
+          if { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = merge_group ]; } && [ "$BUILD_IMAGE" = true ]; then
             # The current baseline comes from the Dockerfile; the Matomo 5 baseline is in the resolver.
             versions="$(node image/resolve-version.mjs --all-baselines)"
           else
@@ -140,7 +128,7 @@ jobs:
     name: Test image (${{ matrix.version.version }}, ${{ matrix.platform.arch }})
     # Do not build until version selection has succeeded.
     needs: [changes, version]
-    # Test code even when the separate title check in changes fails.
+    # Title validation runs independently and cannot block code tests.
     if: "!cancelled() && needs.version.result == 'success' && needs.version.outputs.has_build == 'true'"
     # This job checks out source and pulls public images for test-only runs.
     permissions:
@@ -229,11 +217,39 @@ jobs:
           compression-level: 0
           overwrite: true
 
+  # Expose one required check regardless of the matrix size or whether tests are needed.
+  test-result:
+    name: Image tests
+    needs: [changes, version, test]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check image test results
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          TEST_REQUIRED: ${{ needs.changes.outputs.test }}
+          VERSION_RESULT: ${{ needs.version.result }}
+          HAS_BUILD: ${{ needs.version.outputs.has_build }}
+          TEST_RESULT: ${{ needs.test.result }}
+        run: |
+          if [ "$CHANGES_RESULT" = success ] && {
+            { [ "$TEST_REQUIRED" = false ] && [ "$VERSION_RESULT" = skipped ] && [ "$TEST_RESULT" = skipped ]; } ||
+            { [ "$TEST_REQUIRED" = true ] && [ "$VERSION_RESULT" = success ] && {
+              { [ "$HAS_BUILD" = true ] && [ "$TEST_RESULT" = success ]; } ||
+              { [ "$HAS_BUILD" = false ] && [ "$TEST_RESULT" = skipped ]; }
+            }; }
+          }; then
+            echo "All required image tests passed, or no image tests were needed."
+          else
+            echo >&2 "Image validation failed: changes=$CHANGES_RESULT required=$TEST_REQUIRED version=$VERSION_RESULT has_build=$HAS_BUILD tests=$TEST_RESULT"
+            exit 1
+          fi
+
   # Reserve the version before any exact image tag is published.
   reserve:
     name: Reserve image version
-    if: always() && needs.changes.outputs.build == 'true' && needs.version.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'skipped') && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: [changes, version, test]
+    if: always() && needs.changes.outputs.build == 'true' && needs.test-result.result == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [changes, version, test-result]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
