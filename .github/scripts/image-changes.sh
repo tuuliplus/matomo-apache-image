@@ -6,7 +6,7 @@ if [ "$EVENT_NAME" = schedule ] || [ "$EVENT_NAME" = workflow_dispatch ]; then
     exit
 fi
 
-if [ "$EVENT_NAME" != push ] && [ "$EVENT_NAME" != pull_request ]; then
+if [ "$EVENT_NAME" != push ] && [ "$EVENT_NAME" != pull_request ] && [ "$EVENT_NAME" != merge_group ]; then
     echo >&2 "Unsupported event: $EVENT_NAME"
     exit 1
 fi
@@ -30,7 +30,7 @@ changed() {
     fi
 }
 
-if changed Dockerfile .dockerignore LICENSE image/ package.json package-lock.json .github/workflows/image.yaml .github/scripts/; then
+if changed Dockerfile .dockerignore LICENSE image/ package.json package-lock.json .github/workflows/ .github/scripts/; then
     printf 'build=true\ntest=true\n' >> "$GITHUB_OUTPUT"
 elif changed tests/ example/; then
     printf 'build=false\ntest=true\n' >> "$GITHUB_OUTPUT"
