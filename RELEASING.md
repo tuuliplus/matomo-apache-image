@@ -21,6 +21,11 @@ change does not affect the image. For a breaking change, use `!` in the commit
 type (for example, `feat!: remove an option`) or include a `BREAKING CHANGE:`
 footer. Maintainers are responsible for marking breaking changes.
 
+After installing the project dependencies with `npm install`, a local Git hook
+checks each commit message against `@commitlint/config-conventional` and limits
+the title (the first line) to 72 characters. This catches messages before they
+reach the pull request workflow.
+
 Opening, reopening or pushing commits runs the relevant tests. After changing
 a PR's target branch, push a new commit to test against the new base. Merge
 queues automatically test the combined commit against the queue's base,
