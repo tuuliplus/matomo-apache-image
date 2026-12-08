@@ -478,6 +478,8 @@ test('merged-branch checks run on every pull request and merge queue before merg
   // so the message check does not depend on whether the image changes.
   const changes = workflow.split('\n  changes:\n')[1].split('\n  # Resolve both')[0];
   const check = changes.split('\n      - name: Check merged commits\n')[1].split('\n  # Resolve both')[0];
+  // The check needs the release tooling installed before it runs.
+  assert.ok(changes.indexOf('\n      - run: npm ci --ignore-scripts') < changes.indexOf('\n      - name: Check merged commits\n'));
   assert.match(check, /if: github\.event_name == 'pull_request' \|\| github\.event_name == 'merge_group'/);
   assert.match(check, /MERGE_SHA: \$\{\{ github\.sha \}\}/);
   assert.match(check, /run: node \.github\/scripts\/image-version\.mjs check-pr/);
