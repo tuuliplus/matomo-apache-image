@@ -67,25 +67,80 @@ export function resolveImageVersion(head) {
     }
   }
   let bump = null;
-  const consider = (commit) => {
-    // Only commits that change the image files decide the bump.
-    if (!imageChanged(`${commit}^`, commit)) return;
-    const type = changeType(git('show', '-s', '--format=%B', commit));
+  for (const { type } of imageCommits(relevantHistory.slice(0, releaseIndex))) {
     if (type === 'breaking' || (type === 'minor' && bump !== 'breaking') || !bump) bump = type;
-  };
-  for (const commit of relevantHistory.slice(0, releaseIndex).reverse()) {
-    const parents = git('rev-list', '--parents', '-n', '1', commit).split(/\s+/).slice(1);
-    if (parents.length > 1) {
-      // A merge commit records the change on main, but its "Merge pull request"
-      // message is not Conventional; the branch commits it introduces are.
-      for (const child of git('rev-list', '--no-merges', `${parents[0]}..${parents[1]}`).split('\n').filter(Boolean)) {
-        consider(child);
-      }
-    } else {
-      consider(commit);
-    }
   }
   return bump ? nextVersion(version, bump) : version;
+}
+
+// List the image-changing commits that the given main commits (newest first)
+// brought in, oldest first. Only these commits decide the version bump and
+// appear in release notes.
+function imageCommits(mainCommits) {
+  const result = [];
+  for (const commit of [...mainCommits].reverse()) {
+    const parents = git('rev-list', '--parents', '-n', '1', commit).split(/\s+/).slice(1);
+    // A merge commit records the change on main, but its "Merge pull request"
+    // message is not Conventional; the branch commits it introduces are.
+    const introduced = parents.length > 1
+      ? git('rev-list', '--reverse', '--no-merges', `${parents[0]}..${parents[1]}`).split('\n').filter(Boolean)
+      : [commit];
+    for (const child of introduced) {
+      if (!imageChanged(`${child}^`, child)) continue;
+      const message = git('show', '-s', '--format=%B', child);
+      result.push({ commit: child, message, type: changeType(message) });
+    }
+  }
+  return result;
+}
+
+const noteGroups = [
+  ['Breaking changes', ({ type }) => type === 'breaking'],
+  ['Features', ({ type }) => type === 'minor'],
+  ['Fixes', ({ parsed }) => parsed.type.toLowerCase() === 'fix'],
+  ['Other changes', () => true],
+];
+
+// Describe the image changes since the last version that has a published
+// release. A reserved version whose publication never finished has no
+// release, so its changes are listed in the next release instead of being lost.
+export function releaseNotes(version, releasedTags) {
+  stableVersion(version);
+  const tag = `image-v${version}`;
+  const history = git('rev-list', '--first-parent', `${tag}^{commit}`).split('\n');
+  const baselineIndex = history.indexOf(baseline);
+  if (baselineIndex < 0) throw new Error('Image version baseline is not in first-parent history');
+  // Earlier reserved versions in this release's history, nearest first.
+  const earlier = git('tag', '--list', 'image-v*').split('\n').filter((name) => name && name !== tag)
+    .map((name) => ({ name, index: history.indexOf(git('rev-parse', `${name}^{commit}`)) }))
+    .filter(({ index }) => index > 0 && index <= baselineIndex)
+    .sort((a, b) => a.index - b.index);
+  // Before the first GitHub release exists, start from the oldest reserved version.
+  const previous = earlier.find(({ name }) => releasedTags.includes(name)) ?? earlier.at(-1);
+  if (!previous) return 'Initial image release.\n';
+
+  const commits = imageCommits(history.slice(0, previous.index))
+    .map((commit) => ({ ...commit, parsed: parser.parse(commit.message) }));
+  const lines = [`Image changes since ${previous.name}.`];
+  if (!commits.length) lines.push('', 'No image changes.');
+  const remaining = new Set(commits);
+  for (const [title, matches] of noteGroups) {
+    const group = [...remaining].filter(matches);
+    if (!group.length) continue;
+    lines.push('', `### ${title}`, '');
+    for (const commit of group) {
+      remaining.delete(commit);
+      const { scope, subject, notes } = commit.parsed;
+      lines.push(`- ${scope ? `**${scope}:** ` : ''}${subject.trim()} (${commit.commit.slice(0, 7)})`);
+      // A "!" in the type repeats the subject as the note; footers add detail.
+      for (const { text } of notes) {
+        if (text.trim() && text.trim() !== subject.trim()) {
+          lines.push(...text.trim().split('\n').map((line) => `  ${line}`.trimEnd()));
+        }
+      }
+    }
+  }
+  return `${lines.join('\n')}\n`;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -97,7 +152,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     // stop version selection after merging.
     resolveImageVersion(process.env.MERGE_SHA);
     console.log('All merged commits use Conventional Commit messages.');
+  } else if (process.argv[2] === 'notes') {
+    const released = (process.env.RELEASED_TAGS ?? '').split('\n').filter(Boolean);
+    process.stdout.write(releaseNotes(process.env.IMAGE_VERSION, released));
   } else {
-    throw new Error('Expected version or check-pr');
+    throw new Error('Expected version, check-pr or notes');
   }
 }
