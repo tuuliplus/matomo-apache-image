@@ -500,9 +500,10 @@ state.
 
 ## Testing
 
-Install the release tooling and run the unit tests with Node.js 22 or newer,
-Git and `jq`. The version-history tests require the full repository history.
-The image integration tests require `sh`,
+Install the release tooling and run the unit tests with the Node.js version
+from [.nvmrc](.nvmrc) (`nvm use` to select it).
+The version-history tests require the full repository history.
+The image integration tests require `sh`, `jq`,
 Docker or Podman with image-build support, a compatible Compose command, `curl`
 and `openssl`. For Podman, build the test image with Podman before running the
 integration test.
