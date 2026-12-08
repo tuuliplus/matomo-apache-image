@@ -602,33 +602,31 @@ The GitHub Actions workflows check pull requests, merge queue commits and `main`
 pushes for relevant changes. Changes to the Dockerfile, image files, build context
 rules, license, workflows, or release scripts build and test images. Changes to
 image contents are versioned from [Conventional Commit](https://www.conventionalcommits.org/en/v1.0.0/)
-messages on the first-parent history of `main`. Squash-merge pull requests and
-make the squash commit message describe the whole change. CI requires a
-Conventional Commit title for every pull request, including documentation-only
-changes; ensure the final squash message
-uses that title too. For a breaking change, use `!` in the title (for example,
-`feat!: remove an option`), or include a `BREAKING CHANGE:` footer in the final
-commit message. Maintainers are responsible for marking breaking changes.
+messages on the `main` history. Pull requests are merged with merge commits,
+so each change keeps its own commit message; the merge commit itself is not
+examined for a version bump. Pull request titles are not checked, so write the
+Conventional Commit message in the branch's commits before merging. The same
+commit-history logic runs on every pull request and merge queue commit, so a
+non-conventional commit fails the workflow before merging, even when the
+change does not affect the image. For a breaking change, use `!` in the commit
+type (for example, `feat!: remove an option`) or include a `BREAKING CHANGE:`
+footer. Maintainers are responsible for marking breaking changes.
 
-Editing a pull request title or description rechecks the proposed squash
-message in a separate workflow without changing the image test result or
-rerunning version selection, image builds or tests. Opening, reopening or pushing
-commits runs the relevant tests, even if the title is not yet valid. The required
-**Check pull request title** check stays failed until the title is corrected.
-After changing a PR's target branch, push a new commit to test against the new
-base. Merge queues automatically test the combined commit against the queue's
-base, without publishing images.
+Opening, reopening or pushing commits runs the relevant tests. After changing
+a PR's target branch, push a new commit to test against the new base. Merge
+queues automatically test the combined commit against the queue's base,
+without publishing images.
 
 Pushing or rebasing PR commits cancels obsolete runs for that PR so the new
-commit does not wait for the old test matrix to finish. Title and description
-checks run separately, without cancelling or waiting behind code tests.
+commit does not wait for the old test matrix to finish.
 Main-branch release runs remain serialized and do not cancel an active release.
 
 Since the last reserved image version, `feat:` produces a minor bump and `fix:`
 or other non-breaking types, including `build:` for dependency updates, produce
 a patch bump. A breaking change produces a minor bump before 1.0 and a major
 bump from 1.0 onward. If several image-changing commits are awaiting release,
-the strongest bump wins. Changes only to workflow, tests or documentation do not
+the strongest bump wins, counting the commits each pull request branch
+introduced. Changes only to workflow, tests or documentation do not
 advance the image version. A non-conventional image-changing commit on `main`
 stops version selection until its history is corrected.
 
@@ -641,8 +639,8 @@ before publishing any exact image tags. The reservation can exist even if
 publication later fails; retry the workflow to finish it. If newer image
 changes arrive first, they get a new version rather than reusing a partially
 published one. Do not delete, move or create these tags manually: they are the
-version history. Rewriting `main` across a reservation also disrupts version
-selection.
+version history. Force-pushing to `main` across a reservation also disrupts
+version selection.
 
 The daily check at 04:23 UTC and manual dispatches select the numerically newest
 stable Matomo release and newest stable Matomo 5 release from upstream. The
@@ -691,11 +689,11 @@ needed for the build. Consequently, two Matomo releases with the same image
 version can contain different Debian package updates. Tests reduce but cannot
 eliminate the risk of incompatibility. Debian fixes are not rolled out until a
 new Matomo or image release triggers a build; Dependabot proposes PHP base-image
-updates separately, without automatically merging them. Their `build:` titles
-give the image a patch release when merged; retitle one as `feat:` or add `!`
-first if the PHP update deserves a minor or breaking release. Dependabot's
-workflow and release-tooling updates use `ci:` titles, which leave the image
-version unchanged. To release an urgent
+updates separately, without automatically merging them. Their `build:` commits
+give the image a patch release when merged; retitle the commit as `feat:` or
+add `!` before merging if the PHP update deserves a minor or breaking release.
+Dependabot's workflow and release-tooling updates use `ci:` commits, which
+leave the image version unchanged. To release an urgent
 fix without waiting for Matomo, merge the relevant image change with a
 Conventional Commit message.
 
@@ -710,21 +708,20 @@ reservations.
 
 After pushing this project:
 
-1. In **Settings > General > Pull Requests**, enable **Allow squash merging**
-   and disable merge commits and rebase merging. Set the default squash message
-   to the pull request title and description. The person merging can still
-   edit that message and must preserve the intended title and breaking-change
-   footer. See GitHub's [squash merge settings](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/configuring-commit-squashing-for-pull-requests).
+1. In **Settings > General > Pull Requests**, enable **Allow merge commits**
+   and disable squash merging and rebase merging. See GitHub's [merge commit
+   settings](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/configuring-merge-commits).
 2. In **Settings > Branches**, protect `main`: require a pull request and
-   require **Image tests** and **Check pull request title** as status checks.
+   require **Image tests** as a status check.
    Run the workflows on a pull request first if the checks are not yet available
    to select. **Image tests** waits for version selection and every test matrix
    job, fails if required validation fails or is cancelled, and passes without
-   image tests for unrelated changes. Require this stable check, not **Check image
-   changes** or the individual version/architecture checks. The title check
-   validates Conventional Commit titles for every pull request, including
-   unrelated changes, but cannot guarantee the final edited squash message.
-   Both required checks run for merge queues too. Without a merge queue, also
+   image tests for unrelated changes. Because the Conventional Commit check
+   runs in this workflow, this check also fails on pull requests and merge
+   queues whose merged commits are not all Conventional Commits.
+   Require this stable check, not **Check image changes** or the individual
+   version/architecture checks.
+   The required check runs for merge queues too. Without a merge queue, also
    require branches to be up to date before merging so checks cover the current
    target branch.
    Consider restricting bypasses so these requirements apply to maintainers too.
