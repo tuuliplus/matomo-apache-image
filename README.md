@@ -691,7 +691,11 @@ needed for the build. Consequently, two Matomo releases with the same image
 version can contain different Debian package updates. Tests reduce but cannot
 eliminate the risk of incompatibility. Debian fixes are not rolled out until a
 new Matomo or image release triggers a build; Dependabot proposes PHP base-image
-updates separately, without automatically merging them. To release an urgent
+updates separately, without automatically merging them. Their `build:` titles
+give the image a patch release when merged; retitle one as `feat:` or add `!`
+first if the PHP update deserves a minor or breaking release. Dependabot's
+workflow and release-tooling updates use `ci:` titles, which leave the image
+version unchanged. To release an urgent
 fix without waiting for Matomo, merge the relevant image change with a
 Conventional Commit message.
 

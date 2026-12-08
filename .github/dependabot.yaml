@@ -8,6 +8,10 @@ updates:
     # Review tooling updates on the same cadence as other dependencies.
     schedule:
       interval: weekly
+    # Title PRs as Conventional Commits so the required title check passes. These
+    # packages only run in CI, so the update does not change the image version.
+    commit-message:
+      prefix: ci
   # Propose updates to commit-pinned third-party workflow actions.
   - package-ecosystem: github-actions
     # The .github folder is at the repository root.
@@ -16,6 +20,9 @@ updates:
     schedule:
       # Weekly checks limit maintenance noise while keeping tooling updates visible.
       interval: weekly
+    # Workflow changes do not change the image version.
+    commit-message:
+      prefix: ci
   # Propose updates to the official PHP base image referenced by the root Dockerfile.
   - package-ecosystem: docker
     # The production Dockerfile is at the repository root.
@@ -24,3 +31,8 @@ updates:
     schedule:
       # Propose PHP base-image updates for deliberate review.
       interval: weekly
+    # A new base image changes the published image, so the "build:" title gives
+    # it an image patch release when merged. Retitle as "feat:" or add "!" before
+    # merging if a PHP update deserves a minor or breaking release.
+    commit-message:
+      prefix: build
