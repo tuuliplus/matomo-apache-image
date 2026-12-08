@@ -55,6 +55,8 @@ jobs:
       # release notes will read the same messages, so require Conventional
       # Commit messages on every pull request before merging, even when the
       # changes do not affect the image.
+      # The message check uses the release tooling, so install it first.
+      - run: npm ci --ignore-scripts
       - name: Check merged commits
         # The release job checks main, where every commit is already merged.
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
