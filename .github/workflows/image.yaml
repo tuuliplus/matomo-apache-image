@@ -316,6 +316,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+    # Tell the release job whether this run published, or newer changes superseded it.
+    outputs:
+      superseded: ${{ steps.superseded.outputs.build }}
     # Assemble a manifest directly from tested artifacts instead of rebuilding source.
     steps:
       - uses: *checkout
@@ -386,3 +389,39 @@ jobs:
               done <<< "$aliases"
             fi
           done <<< "$versions"
+
+  # Describe each image version on GitHub once its images are published.
+  release:
+    name: Create GitHub release
+    # Runs after every publication, so a retry or the next run adds a missing release.
+    if: always() && needs.publish.result == 'success' && needs.publish.outputs.superseded == 'false'
+    needs: [version, publish]
+    runs-on: ubuntu-24.04
+    # Creating a release needs repository write access; image publication does not.
+    permissions:
+      contents: write
+    steps:
+      - uses: *checkout
+        with:
+          # Release notes read the commits and reserved tags since the previous release.
+          fetch-depth: 0
+          persist-credentials: false
+      - run: npm ci --ignore-scripts
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          IMAGE_VERSION: ${{ needs.version.outputs.image_version }}
+        run: |
+          tag="image-v$IMAGE_VERSION"
+          # Matomo-only rebuilds and retries reuse the image version; keep its release.
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists."
+            exit 0
+          fi
+          # Notes start from the newest version that already has a release.
+          RELEASED_TAGS="$(gh release list --exclude-drafts --limit 10000 --json tagName --jq '.[].tagName')"
+          export RELEASED_TAGS
+          node .github/scripts/image-version.mjs notes > "$RUNNER_TEMP/notes.md"
+          # Name the release after its tag so both identify the version the same way.
+          gh release create "$tag" --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes.md"

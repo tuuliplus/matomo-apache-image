@@ -2,7 +2,7 @@
 
 These instructions capture the preferences established during this project's
 design and review. See [README.md](README.md) for current usage and validation
-details.
+details, and [RELEASING.md](RELEASING.md) for versioning and release automation.
 
 - Update these preferences based on feedback, recording general guidance rather
   than task-specific implementation details.
