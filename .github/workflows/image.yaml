@@ -51,6 +51,18 @@ jobs:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
           HEAD_SHA: ${{ github.sha }}
         run: sh .github/scripts/image-changes.sh
+      # Version selection reads the commits a merge would bring to main, and
+      # release notes will read the same messages, so require Conventional
+      # Commit messages on every pull request before merging, even when the
+      # changes do not affect the image.
+      - name: Check merged commits
+        # The release job checks main, where every commit is already merged.
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        # For pull requests, github.sha is the merge commit GitHub tested; for
+        # merge queues, the checkout is the queue's combined commit.
+        env:
+          MERGE_SHA: ${{ github.sha }}
+        run: node .github/scripts/image-version.mjs check-pr
 
   # Resolve both versions once so a mid-run upstream release cannot split architectures.
   version:
@@ -77,11 +89,12 @@ jobs:
       - uses: *checkout
         # Configure checkout without leaving a write-capable credential in the working tree.
         with:
-          # Version selection needs the full first-parent history and release tags.
+          # Version selection needs the full history, merge commits included, and the release tags.
           fetch-depth: 0
           persist-credentials: false
       - run: npm ci --ignore-scripts
-      # Check numeric version ordering, stable-release filtering and invalid-input rejection.
+      # Check numeric version ordering, stable-release filtering, merge-commit
+      # version history and invalid-input rejection.
       - run: node --test tests/resolve-version.test.mjs tests/workflow.test.mjs
       # This identifier makes the version and image outputs addressable by the job.
       - id: version
@@ -128,7 +141,6 @@ jobs:
     name: Test image (${{ matrix.version.version }}, ${{ matrix.platform.arch }})
     # Do not build until version selection has succeeded.
     needs: [changes, version]
-    # Title validation runs independently and cannot block code tests.
     if: "!cancelled() && needs.version.result == 'success' && needs.version.outputs.has_build == 'true'"
     # This job checks out source and pulls public images for test-only runs.
     permissions:
@@ -260,7 +272,7 @@ jobs:
         with:
           # Keep checkout credentials only here so the reservation can be pushed.
           ref: main
-          # Check both current main and the run's first-parent history.
+          # Check both current main and the run's branch history.
           fetch-depth: 0
       - name: Check for newer image changes
         id: superseded
