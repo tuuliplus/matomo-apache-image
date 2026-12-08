@@ -274,7 +274,8 @@ test('publication processes Matomo 5 before current and repairs existing release
   const dir = mkdtempSync(join(tmpdir(), 'matomo-publish-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const workflow = readFileSync(new URL('../.github/workflows/image.yaml', import.meta.url), 'utf8');
-  const step = workflow.split('      - name: Publish manifests only after both architectures pass\n')[1];
+  const step = workflow.split('      - name: Publish manifests only after both architectures pass\n')[1]
+    .split('\n  # Describe each image version')[0];
   const script = step.split('        run: |\n')[1].split('\n').map((line) => line.replace(/^          /, '')).join('\n');
   writeFileSync(join(dir, 'node'), `#!/bin/sh
 case "$2" in
@@ -516,6 +517,126 @@ test('merged-branch checks run on every pull request and merge queue before merg
   // A merge introducing a non-conventional image commit fails before merging.
   merge('Merge pull request #2 from test/feature', ['Dockerfile', 'invalid\n', 'not conventional']);
   assert.notEqual(checkMerge(git('rev-parse', 'HEAD')).status, 0);
+});
+
+test('release notes group image changes since the previous published release', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'matomo-notes-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Workflow test');
+  git('config', 'user.email', 'workflow-test@example.invalid');
+  git('config', 'commit.gpgsign', 'false');
+  git('fetch', '-q', fileURLToPath(new URL('..', import.meta.url)), '3be572917344f310aa50c36f0ff633e530b2e3c5');
+  git('checkout', '-q', '-B', 'main', 'FETCH_HEAD');
+  const versionScript = fileURLToPath(new URL('../.github/scripts/image-version.mjs', import.meta.url));
+  const notes = (version, released = []) => execFileSync('node', [versionScript, 'notes'], {
+    cwd: dir, encoding: 'utf8', env: { ...process.env, IMAGE_VERSION: version, RELEASED_TAGS: released.join('\n') },
+  });
+  const commit = (path, content, message) => {
+    writeFileSync(join(dir, path), content);
+    git('add', path);
+    git('commit', '-qm', message);
+    return git('rev-parse', '--short=7', 'HEAD');
+  };
+  git('tag', 'image-v0.1.0');
+  assert.equal(notes('0.1.0'), 'Initial image release.\n');
+
+  // A pull request merged with a merge commit contributes its own commits.
+  git('checkout', '-q', '-b', 'feature');
+  const fix = commit('Dockerfile', 'fix\n', 'fix(php): repair extension');
+  commit('README.md', 'docs\n', 'docs: explain the fix');
+  git('checkout', '-q', 'main');
+  git('merge', '-q', '--no-ff', 'feature', '-m', 'Merge pull request #1 from test/feature');
+  const breaking = commit('Dockerfile', 'breaking\n', 'feat!: drop option\n\nBREAKING CHANGE: Remove the option from\nyour configuration.');
+  const build = commit('Dockerfile', 'build\n', 'build: update PHP');
+  git('tag', 'image-v0.2.0');
+  assert.equal(notes('0.2.0', ['image-v0.1.0']), [
+    'Image changes since image-v0.1.0.',
+    '',
+    '### Breaking changes',
+    '',
+    `- drop option (${breaking})`,
+    '  Remove the option from',
+    '  your configuration.',
+    '',
+    '### Fixes',
+    '',
+    `- **php:** repair extension (${fix})`,
+    '',
+    '### Other changes',
+    '',
+    `- update PHP (${build})`,
+    '',
+  ].join('\n'));
+  // Before any GitHub release exists, notes start from the oldest reserved version.
+  assert.match(notes('0.2.0'), /^Image changes since image-v0\.1\.0\./);
+
+  // A reserved but unpublished version's changes appear in the next release.
+  const unpublished = commit('Dockerfile', 'unpublished\n', 'fix: unpublished change');
+  git('tag', 'image-v0.2.1');
+  const feature = commit('Dockerfile', 'feature\n', 'feat: add feature');
+  commit('README.md', 'more docs\n', 'docs: describe feature');
+  git('tag', 'image-v0.3.0');
+  const next = notes('0.3.0', ['image-v0.1.0', 'image-v0.2.0']);
+  assert.match(next, /^Image changes since image-v0\.2\.0\./);
+  assert.match(next, new RegExp(`### Features\n\n- add feature \\(${feature}\\)`));
+  assert.match(next, new RegExp(`### Fixes\n\n- unpublished change \\(${unpublished}\\)`));
+  assert.doesNotMatch(next, /describe feature/);
+  assert.match(notes('0.3.0', ['image-v0.1.0', 'image-v0.2.0', 'image-v0.2.1']), /^Image changes since image-v0\.2\.1\./);
+});
+
+test('releases are created once per published image version', (t) => {
+  const workflow = readFileSync(new URL('../.github/workflows/image.yaml', import.meta.url), 'utf8');
+  const publish = workflow.split('\n  publish:\n')[1].split('\n  release:\n')[0];
+  const release = workflow.split('\n  release:\n')[1];
+  // Only the release job gets repository write access, not image publication.
+  assert.match(publish, /permissions:\n      contents: read\n      packages: write\n/);
+  assert.match(publish, /superseded: \$\{\{ steps\.superseded\.outputs\.build \}\}/);
+  assert.match(release, /permissions:\n      contents: write\n    steps:/);
+  assert.match(release, /needs: \[version, publish\]/);
+  const expression = release.match(/\n    if: (.+)/)[1];
+  const condition = new Function('needs', 'always', `return ${expression};`);
+  const always = () => true;
+  assert.equal(condition({ publish: { result: 'success', outputs: { superseded: 'false' } } }, always), true);
+  assert.equal(condition({ publish: { result: 'success', outputs: { superseded: 'true' } } }, always), false);
+  for (const result of ['failure', 'cancelled', 'skipped']) {
+    assert.equal(condition({ publish: { result, outputs: {} } }, always), false);
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), 'matomo-release-job-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  const calls = join(dir, 'calls');
+  // Fake gh and node record calls; gh reports whether the release exists.
+  writeFileSync(join(bin, 'gh'), `#!/bin/sh
+echo "gh $*" >> "$CALLS"
+case "$1 $2" in
+  "release view") [ "$EXISTS" = true ] ;;
+  "release list") printf 'image-v0.1.0\\n' ;;
+esac
+`, { mode: 0o755 });
+  writeFileSync(join(bin, 'node'), `#!/bin/sh
+echo "node $* released=$RELEASED_TAGS" >> "$CALLS"
+echo notes
+`, { mode: 0o755 });
+  const step = release.split('      - name: Create release\n')[1];
+  const script = step.split('        run: |\n')[1].split('\n').map((line) => line.replace(/^          /, '')).join('\n');
+  const run = (exists) => {
+    writeFileSync(calls, '');
+    const result = spawnSync('bash', ['-e', '-c', script], {
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CALLS: calls, EXISTS: exists, IMAGE_VERSION: '0.2.0', RUNNER_TEMP: dir },
+    });
+    assert.equal(result.status, 0, String(result.stderr));
+    return readFileSync(calls, 'utf8');
+  };
+  const existing = run('true');
+  assert.doesNotMatch(existing, /release create|node/);
+  const created = run('false');
+  assert.match(created, /node \.github\/scripts\/image-version\.mjs notes released=image-v0\.1\.0/);
+  assert.ok(created.includes(`gh release create image-v0.2.0 --verify-tag --title image-v0.2.0 --notes-file ${dir}/notes.md`));
+  assert.equal(readFileSync(join(dir, 'notes.md'), 'utf8'), 'notes\n');
 });
 
 test('change detection distinguishes image, test, example and unrelated changes', (t) => {
