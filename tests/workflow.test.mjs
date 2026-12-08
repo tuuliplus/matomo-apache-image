@@ -40,20 +40,10 @@ test('PR and merge queue tests replace obsolete runs without interrupting releas
   }
 });
 
-test('PR metadata edits recheck titles without rerunning code tests', () => {
+test('image workflow tests validate PR, merge queue and release runs separately', () => {
   const workflow = readFileSync(new URL('../.github/workflows/image.yaml', import.meta.url), 'utf8');
-  const titleWorkflow = readFileSync(new URL('../.github/workflows/pr-title.yaml', import.meta.url), 'utf8');
   assert.match(workflow, /pull_request:\n    types: \[opened, synchronize, reopened\]/);
-  assert.match(titleWorkflow, /pull_request:\n    types: \[opened, synchronize, reopened, edited\]/);
-  assert.doesNotMatch(titleWorkflow, /name: Image tests|node --test|tests\/image\.sh/);
-  assert.match(titleWorkflow, /name: Check pull request title\n        if: github\.event_name == 'pull_request'\n        env:/);
-  assert.doesNotMatch(titleWorkflow, /steps\.changes|image-changes\.sh/);
-  for (const source of [workflow, titleWorkflow]) {
-    assert.match(source, /merge_group:\n    types: \[checks_requested\]/);
-  }
-  const titleGroup = titleWorkflow.match(/\n  group: (.+)/)[1];
-  assert.match(titleGroup, /^matomo-pr-title-/);
-  assert.doesNotMatch(workflow.match(/\n  group: (.+)/)[1], /matomo-pr-title-/);
+  assert.match(workflow, /merge_group:\n    types: \[checks_requested\]/);
 
   const condition = (job) => {
     const expression = workflow.split(`\n  ${job}:\n`)[1].match(/\n    if: "([^"]+)"/)[1];
@@ -391,25 +381,6 @@ test('conventional messages select the strongest compatible version bump', () =>
   assert.equal(nextVersion('1.2.3', 'breaking'), '2.0.0');
 });
 
-test('PR titles require Conventional Commits without inspecting changed files', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'matomo-title-test-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const versionScript = fileURLToPath(new URL('../.github/scripts/image-version.mjs', import.meta.url));
-  const check = (title) => spawnSync('node', [versionScript, 'check-pr'], {
-    cwd: dir,
-    env: { ...process.env, BASE_SHA: '', HEAD_SHA: '', PR_TITLE: title, PR_BODY: '' },
-    encoding: 'utf8',
-  });
-  for (const title of ['docs: clarify deployment', 'ci: update workflow', 'feat: add feature']) {
-    const result = check(title);
-    assert.equal(result.status, 0, result.stderr);
-  }
-  for (const title of ['clarify deployment', 'docs:', '']) {
-    const result = check(title);
-    assert.notEqual(result.status, 0, title);
-  }
-});
-
 test('versions follow reserved tags and unreleased image commits', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'matomo-version-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -447,6 +418,104 @@ test('versions follow reserved tags and unreleased image commits', (t) => {
   assert.notEqual(spawnSync('node', [versionScript, 'version'], {
     cwd: dir, env: { ...process.env, HEAD_SHA: '' },
   }).status, 0);
+});
+
+test('merged branches are versioned from their conventional commits, not merge commits', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'matomo-merge-version-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Workflow test');
+  git('config', 'user.email', 'workflow-test@example.invalid');
+  git('config', 'commit.gpgsign', 'false');
+  // The version script needs this baseline in the first-parent history.
+  git('fetch', '-q', fileURLToPath(new URL('..', import.meta.url)), '3be572917344f310aa50c36f0ff633e530b2e3c5');
+  git('checkout', '-q', '-B', 'main', 'FETCH_HEAD');
+  const versionScript = fileURLToPath(new URL('../.github/scripts/image-version.mjs', import.meta.url));
+  const version = () => execFileSync('node', [versionScript, 'version'], {
+    cwd: dir, encoding: 'utf8', env: { ...process.env, HEAD_SHA: '' },
+  }).trim();
+  // Merge a branch into main without fast-forwarding, as pull requests do.
+  const merge = (title, ...commits) => {
+    git('checkout', '-q', '-b', 'feature');
+    for (const [path, content, message] of commits) {
+      writeFileSync(join(dir, path), content);
+      git('add', path);
+      git('commit', '-qm', message);
+    }
+    git('checkout', '-q', 'main');
+    git('merge', '-q', '--no-ff', 'feature', '-m', title);
+    git('branch', '-q', '-D', 'feature');
+  };
+  const mergeTitle = (number) => `Merge pull request #${number} from test/feature`;
+  assert.equal(version(), '0.1.0');
+  // The merge commit's own message is not Conventional; the merged fix drives the bump.
+  merge(mergeTitle(1), ['Dockerfile', 'changed\n', 'fix: repair image']);
+  assert.equal(version(), '0.1.1');
+  // A merge whose branch only touches non-image files leaves the version alone.
+  merge(mergeTitle(2), ['README.md', 'changed\n', 'docs: clarify deployment']);
+  assert.equal(version(), '0.1.1');
+  // The strongest bump across all merged branch commits wins.
+  merge(mergeTitle(3),
+    ['Dockerfile', 'docs merge\n', 'docs: explain image'],
+    ['Dockerfile', 'feat merge\n', 'feat: add feature'],
+    ['Dockerfile', 'breaking merge\n', 'chore!: restructure']);
+  assert.equal(version(), '0.2.0');
+  git('tag', 'image-v0.2.0');
+  assert.equal(version(), '0.2.0');
+  // A non-conventional branch commit still stops version selection.
+  merge(mergeTitle(4), ['Dockerfile', 'invalid merge\n', 'not conventional']);
+  assert.notEqual(spawnSync('node', [versionScript, 'version'], {
+    cwd: dir, env: { ...process.env, HEAD_SHA: '' },
+  }).status, 0);
+});
+
+test('merged-branch checks run on every pull request and merge queue before merging', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'matomo-check-pr-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const workflow = readFileSync(new URL('../.github/workflows/image.yaml', import.meta.url), 'utf8');
+  // The check lives in the changes job, which runs for every pull request,
+  // so the message check does not depend on whether the image changes.
+  const changes = workflow.split('\n  changes:\n')[1].split('\n  # Resolve both')[0];
+  const check = changes.split('\n      - name: Check merged commits\n')[1].split('\n  # Resolve both')[0];
+  // The check needs the release tooling installed before it runs.
+  assert.ok(changes.indexOf('\n      - run: npm ci --ignore-scripts') < changes.indexOf('\n      - name: Check merged commits\n'));
+  assert.match(check, /if: github\.event_name == 'pull_request' \|\| github\.event_name == 'merge_group'/);
+  assert.match(check, /MERGE_SHA: \$\{\{ github\.sha \}\}/);
+  assert.match(check, /run: node \.github\/scripts\/image-version\.mjs check-pr/);
+
+  // Reuse the merged-branch fixture: a merge with conventional commits passes,
+  // and a merge introducing a non-conventional image commit fails.
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Workflow test');
+  git('config', 'user.email', 'workflow-test@example.invalid');
+  git('config', 'commit.gpgsign', 'false');
+  git('fetch', '-q', fileURLToPath(new URL('..', import.meta.url)), '3be572917344f310aa50c36f0ff633e530b2e3c5');
+  git('checkout', '-q', '-B', 'main', 'FETCH_HEAD');
+  const versionScript = fileURLToPath(new URL('../.github/scripts/image-version.mjs', import.meta.url));
+  const merge = (title, ...commits) => {
+    git('checkout', '-q', '-b', 'feature');
+    for (const [path, content, message] of commits) {
+      writeFileSync(join(dir, path), content);
+      git('add', path);
+      git('commit', '-qm', message);
+    }
+    git('checkout', '-q', 'main');
+    git('merge', '-q', '--no-ff', 'feature', '-m', title);
+    git('branch', '-q', '-D', 'feature');
+  };
+  const checkMerge = (sha) => spawnSync('node', [versionScript, 'check-pr'], {
+    cwd: dir, encoding: 'utf8', env: { ...process.env, MERGE_SHA: sha },
+  });
+  // A merge whose branch commits are conventional passes before merging.
+  merge('Merge pull request #1 from test/feature', ['Dockerfile', 'changed\n', 'fix: repair image']);
+  const valid = checkMerge(git('rev-parse', 'HEAD'));
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.match(valid.stdout, /Conventional Commit messages/);
+  // A merge introducing a non-conventional image commit fails before merging.
+  merge('Merge pull request #2 from test/feature', ['Dockerfile', 'invalid\n', 'not conventional']);
+  assert.notEqual(checkMerge(git('rev-parse', 'HEAD')).status, 0);
 });
 
 test('change detection distinguishes image, test, example and unrelated changes', (t) => {
@@ -487,7 +556,6 @@ test('change detection distinguishes image, test, example and unrelated changes'
     ['LICENSE', build],
     ['.dockerignore', build],
     ['.github/workflows/image.yaml', build],
-    ['.github/workflows/pr-title.yaml', build],
     ['.github/scripts/image-changes.sh', build],
     ['package.json', build],
     ['package-lock.json', build],

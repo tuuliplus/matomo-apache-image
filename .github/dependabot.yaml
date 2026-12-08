@@ -8,8 +8,9 @@ updates:
     # Review tooling updates on the same cadence as other dependencies.
     schedule:
       interval: weekly
-    # Title PRs as Conventional Commits so the required title check passes. These
-    # packages only run in CI, so the update does not change the image version.
+    # Use Conventional Commit messages for the merge commits these updates land
+    # as. These packages only run in CI, so the update does not change the image
+    # version.
     commit-message:
       prefix: ci
   # Propose updates to commit-pinned third-party workflow actions.
@@ -31,7 +32,7 @@ updates:
     schedule:
       # Propose PHP base-image updates for deliberate review.
       interval: weekly
-    # A new base image changes the published image, so the "build:" title gives
+    # A new base image changes the published image, so the "build:" commit gives
     # it an image patch release when merged. Retitle as "feat:" or add "!" before
     # merging if a PHP update deserves a minor or breaking release.
     commit-message:
