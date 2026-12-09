@@ -539,8 +539,9 @@ test('release notes group image changes since the previous published release', (
     git('commit', '-qm', message);
     return git('rev-parse', '--short=7', 'HEAD');
   };
+  const packagesNote = 'Check the [packages section](https://github.com/tuuliplus/matomo-apache-image/pkgs/container/matomo-apache-image) for the available image tags and pull instructions.';
   git('tag', 'image-v0.1.0');
-  assert.equal(notes('0.1.0'), 'Initial image release.\n');
+  assert.equal(notes('0.1.0'), `Initial image release.\n\nThe published image and its download instructions are in the [packages section](https://github.com/tuuliplus/matomo-apache-image/pkgs/container/matomo-apache-image).\n`);
 
   // A pull request merged with a merge commit contributes its own commits.
   git('checkout', '-q', '-b', 'feature');
@@ -567,6 +568,8 @@ test('release notes group image changes since the previous published release', (
     '### Other changes',
     '',
     `- update PHP (${build})`,
+    '',
+    packagesNote,
     '',
   ].join('\n'));
   // Before any GitHub release exists, notes start from the oldest reserved version.

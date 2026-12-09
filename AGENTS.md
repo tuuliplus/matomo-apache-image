@@ -51,6 +51,9 @@ details, and [RELEASING.md](RELEASING.md) for versioning and release automation.
 - Verify current supported releases rather than guessing version numbers.
 - Balance the strength of version pinning against risk and maintenance effort,
   and explain the trade-offs.
+- Give each commit a body that explains what changed and why, even for small
+  changes. Release notes are built from these messages, so a bare title
+  leaves readers without context.
 
 ## Make examples usable and honest
 
