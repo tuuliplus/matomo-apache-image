@@ -20,25 +20,28 @@ upstream tag exists, so a new Matomo release may not be available immediately.
 
 - [Requirements](#requirements)
 - [Quick Start](#quick-start)
-- [Building Locally](#building-locally)
+- [Image Tags](#image-tags)
+- [Updating Matomo](#updating-matomo)
+- [Scheduled Archiving](#scheduled-archiving)
 - [Configuration and Storage](#configuration-and-storage)
+  - [Podman](#podman)
   - [Custom Apache Configuration](#custom-apache-configuration)
   - [Custom PHP Configuration](#custom-php-configuration)
   - [Custom Plugins](#custom-plugins)
     - [ExtraTools Compatibility](#extratools-compatibility)
-- [Updating Matomo](#updating-matomo)
-- [Scheduled Archiving](#scheduled-archiving)
-- [Podman](#podman)
+- [Building Locally](#building-locally)
 - [Testing](#testing)
 - [Default Access Policy and Design Choices](#default-access-policy-and-design-choices)
-- [Image Tags](#image-tags)
 - [Configuration Rationale](#configuration-rationale)
 - [Upstream References and Licenses](#upstream-references-and-licenses)
 
 ## Requirements
 
-To run the image, install Docker Engine or Podman. Compose is required if you
-want to use the example stack:
+To run the image, install Docker Engine or Podman. The image uses ordinary
+OCI/container features and all examples use Docker commands, but nearly every
+`docker` command has a `podman` equivalent, so substituting `podman` works for
+most commands once the runtime is set up. Compose is required if you want to
+use the example stack:
 
 - Docker: Docker Compose v2, invoked as `docker compose`.
 - Podman: a compatible Compose provider for `podman compose`.
@@ -103,21 +106,159 @@ five minutes; earlier runs may have failed before installation was complete.
 MariaDB uses the exact version tag `11.4.14` rather than a moving series tag.
 Update that version deliberately when applying database updates.
 
-## Building Locally
+## Image Tags
 
-To build locally instead of pulling from GHCR:
+Each published tag names both the Matomo release and this image's version. For
+example, a release with Matomo `6.0.0` and image `0.1.0` has these tags:
+
+| Tag | Tracks |
+| --- | --- |
+| `matomo-6.0.0-image-0.1.0` | This exact combined release; not moved by the workflow |
+| `matomo-6.0-image-0.1` | Matomo `6.0.x` and image `0.1.x` |
+| `matomo-6-image-0.1` | Matomo `6.x.x` and image `0.1.x` |
+
+Convenience tags select the numerically newest available Matomo release, then
+the newest image version within the specified range. Before image version 1.0,
+both convenience tags use the image's minor line as the compatibility boundary;
+after 1.0, a major tag such as `matomo-6-image-1` follows image `1.x.x`, while
+a minor tag such as `matomo-6.0-image-1.2` follows image `1.2.x`. They can
+move as new releases are published; they do not prevent breaking changes in
+Matomo itself.
+The workflow tracks Matomo 5 and the current stable release, not every older
+patch or intermediate major. An older combination might never be published or
+receive new image updates. The workflow does not publish `latest` or
+unqualified Matomo version tags. If only Matomo 5 has a new release, it can
+appear newest in GHCR; select a tag explicitly rather than relying on that display.
+
+> **Pre-1.0 compatibility:** Compatibility within an image minor line such as
+> `0.1.x` is best effort, not a guarantee.
+
+A new release pulls the pinned PHP tag and installs current Debian packages
+needed for the build. Consequently, two Matomo releases with the same image
+version can contain different Debian package updates. Tests reduce but cannot
+eliminate the risk of incompatibility. Debian fixes are not rolled out until a
+new Matomo or image release triggers a build.
+
+Each image version has a GitHub release named after its `image-v*` tag, such as
+`image-v0.2.0`, listing the image changes since the previous release.
+Matomo-only rebuilds keep the same image version and release. See
+[RELEASING.md](RELEASING.md) for how image versions are chosen, tested and
+published.
+
+## Updating Matomo
+
+The image's default configuration disables Matomo's web-UI code updater
+(`enable_auto_update = 0` in
+[`image/common.config.ini.php`](./image/common.config.ini.php)). Update Matomo
+by replacing the image. For routine deployments, specify a Matomo version tag,
+such as `ghcr.io/tuuliplus/matomo-apache-image:matomo-5.14.3-image-0.1.0`,
+choosing a combination that has been published. Exact combined release tags
+are not moved by the publishing workflow; convenience tags such as
+`matomo-5-image-0.1` can move. See
+[Image Tags](#image-tags) for the available tags and their
+compatibility limits.
+
+Compose normally reuses locally cached images for versioned tags, so
+`docker compose up -d` alone does not fetch a newer release behind a moving
+convenience tag. Always pull when applying updates: use `docker compose up -d
+--pull always`, or explicitly pull before recreating services as shown below.
+Compose recreates containers whose image changed; persistent volumes are
+preserved.
+
+For general release planning, maintenance-window, database-backup, and
+migration guidance, follow Matomo's [upgrade guide](https://matomo.org/faq/on-premise/how-to-upgrade-matomo-to-the-latest-release/)
+and [Docker deployment guide](https://matomo.org/faq/how-to-install/install-matomo-with-docker/).
+The steps below cover this image's example Compose services and persistent state.
+
+1. Choose a compatible Matomo and custom-plugin release, then set the image
+   tag or digest in `x-matomo-image`.
+2. Validate the Compose file and pull the image before the maintenance window:
 
 ```sh
-docker build --pull -t matomo-apache-image:local .
+docker compose config -q
+docker compose pull matomo archiver
 ```
 
-Set the Compose service's `image` to `matomo-apache-image:local`. A specific
-release can be built with `--build-arg MATOMO_VERSION=5.14.3`; the default local
-build stays at the Matomo 6 baseline in the Dockerfile, whereas publishing CI
-resolves both the latest Matomo 5 and current stable releases.
+3. Stop Matomo and the archiver, including any other Matomo replicas and
+   archivers. Optionally block public traffic at your proxy or firewall if
+   you want to finish tracker regeneration and verification before accepting
+   requests after Matomo restarts. For the example Compose stack:
 
-Both build stages use the shared `PHP_IMAGE` build argument in the Dockerfile,
-so changing the base image only requires one edit there.
+```sh
+docker compose stop matomo archiver
+```
+
+4. Back up the database and this image's `/var/lib/matomo` state volume while
+   Matomo is stopped. Store backups separately and protect them because they
+   contain sensitive data.
+
+5. Run the database migration **once** in a one-off container using the pulled
+   image. This keeps the web service stopped while migrating, without starting
+   Apache or publishing a web port. The image does not run database migrations
+   at startup:
+
+```sh
+docker compose run --rm --no-deps matomo console core:update --yes
+```
+
+6. Start Matomo with the new image, regenerate the tracker, and check the
+   service:
+
+```sh
+docker compose up -d --force-recreate matomo
+docker compose exec matomo console custom-matomo-js:update
+docker compose ps matomo
+docker compose logs --tail=100 matomo
+```
+
+After verifying Matomo, restart the archiver:
+
+```sh
+docker compose up -d --force-recreate archiver
+```
+
+If you blocked public traffic, restore it after verification. Otherwise, the
+example's published port 80 accepts requests as soon as Matomo starts. No
+separate traffic block is needed while Matomo is stopped. If the migration
+fails, leave Matomo and archiving stopped and follow Matomo's recovery guidance.
+
+The two generated tracker files, `matomo.js` and `piwik.js`, are writable by
+Matomo so plugin tracker extensions work. They start from the new release's
+baseline when the container is recreated; run the regeneration command even
+when recreating the same image. GeoIP downloads, custom logos and generated Tag
+Manager files survive recreation. Tag Manager retains its standard `/js/`
+public URLs; a dedicated storage directory and Apache alias separate generated
+containers from the upstream JavaScript shipped in each release.
+
+**Optional digest pinning:** Exact release tags are not moved by the workflow.
+For content-based verification even if a registry tag is changed, run
+`docker buildx imagetools inspect ghcr.io/tuuliplus/matomo-apache-image:matomo-5.14.3-image-0.1.0`.
+Use its reported digest in Compose instead of the tag, for example
+`ghcr.io/tuuliplus/matomo-apache-image@sha256:<digest-from-inspect>`. Replace
+the placeholder with the full digest. A digest identifies the image content
+even if a registry tag is changed or deleted.
+
+## Scheduled Archiving
+
+This image disables browser-triggered archiving by default
+(`enable_browser_archiving_triggering = 0`), so keep a scheduled archiver
+enabled to generate reports.
+
+The Compose example includes an `archiver` service that runs Matomo's archive
+command as `www-data` using the required `MATOMO_ARCHIVE_SCHEDULE` from `.env`.
+The example schedule runs every five minutes; use a five-field cron schedule such
+as `*/15 * * * *` to run every 15 minutes. The service shares the web
+container's state, configuration and custom plugins. Schedules use the container's
+timezone (UTC by default). Output and errors from each run appear in
+`docker compose logs archiver`; no output is expected before the first run.
+Cron opens the container log as root, then runs Matomo as `www-data`.
+For deployments without the example service, schedule the command separately:
+
+```sh
+docker compose exec matomo console core:archive --url=https://analytics.example.com/
+```
+
+Ensure the scheduled command succeeds before relying on archived reports.
 
 ## Configuration and Storage
 
@@ -194,6 +335,20 @@ Matomo console commands started as root switch to `www-data` before Matomo
 loads, including when using `docker compose exec`. Both `console` and
 `php console` work. Commands already started as another non-root user keep
 that user. Other PHP scripts do not switch users.
+
+### Podman
+
+Rootless Podman is supported using its normal user namespace: container root
+is not host root. Do not override the container user on the first start; the
+official PHP/Apache startup and state initialization expect container root.
+Apache workers run as `www-data`. For SELinux, `:Z` labels a mount for one
+container; use `:z` when intentionally sharing directories with other
+containers. The example uses `:z` for `config` and `plugins`, which are mounted
+by both `matomo` and `archiver`, and `:Z` for the optional Apache and PHP
+configuration directories, which are mounted only by `matomo`. These options
+relabel host paths, so use them only with dedicated deployment directories,
+not broad host directories. Named volumes avoid manual UID mapping for writable
+state.
 
 ## Custom Apache Configuration
 
@@ -365,138 +520,21 @@ The image supplies ExtraTools' requested dependencies:
 ExtraTools is currently not available for Matomo 6. Check its upstream
 documentation for current compatibility and requirements before using it.
 
-## Updating Matomo
+## Building Locally
 
-The image's default configuration disables Matomo's web-UI code updater
-(`enable_auto_update = 0` in
-[`image/common.config.ini.php`](./image/common.config.ini.php)). Update Matomo
-by replacing the image. For routine deployments, specify a Matomo version tag,
-such as `ghcr.io/tuuliplus/matomo-apache-image:matomo-5.14.3-image-0.1.0`,
-choosing a combination that has been published. Exact combined release tags
-are not moved by the publishing workflow; convenience tags such as
-`matomo-5-image-0.1` can move. See
-[Image Tags](#image-tags) for the available tags and their
-compatibility limits.
-
-Compose normally reuses locally cached images for versioned tags, so
-`docker compose up -d` alone does not fetch a newer release behind a moving
-convenience tag. Always pull when applying updates: use `docker compose up -d
---pull always`, or explicitly pull before recreating services as shown below.
-Compose recreates containers whose image changed; persistent volumes are
-preserved.
-
-For general release planning, maintenance-window, database-backup, and
-migration guidance, follow Matomo's [upgrade guide](https://matomo.org/faq/on-premise/how-to-upgrade-matomo-to-the-latest-release/)
-and [Docker deployment guide](https://matomo.org/faq/how-to-install/install-matomo-with-docker/).
-The steps below cover this image's example Compose services and persistent state.
-
-1. Choose a compatible Matomo and custom-plugin release, then set the image
-   tag or digest in `x-matomo-image`.
-2. Validate the Compose file and pull the image before the maintenance window:
+To build locally instead of pulling from GHCR:
 
 ```sh
-docker compose config -q
-docker compose pull matomo archiver
+docker build --pull -t matomo-apache-image:local .
 ```
 
-3. Stop Matomo and the archiver, including any other Matomo replicas and
-   archivers. Optionally block public traffic at your proxy or firewall if
-   you want to finish tracker regeneration and verification before accepting
-   requests after Matomo restarts. For the example Compose stack:
+Set the Compose service's `image` to `matomo-apache-image:local`. A specific
+release can be built with `--build-arg MATOMO_VERSION=5.14.3`; the default local
+build stays at the Matomo 6 baseline in the Dockerfile, whereas publishing CI
+resolves both the latest Matomo 5 and current stable releases.
 
-```sh
-docker compose stop matomo archiver
-```
-
-4. Back up the database and this image's `/var/lib/matomo` state volume while
-   Matomo is stopped. Store backups separately and protect them because they
-   contain sensitive data.
-
-5. Run the database migration **once** in a one-off container using the pulled
-   image. This keeps the web service stopped while migrating, without starting
-   Apache or publishing a web port. The image does not run database migrations
-   at startup:
-
-```sh
-docker compose run --rm --no-deps matomo console core:update --yes
-```
-
-6. Start Matomo with the new image, regenerate the tracker, and check the
-   service:
-
-```sh
-docker compose up -d --force-recreate matomo
-docker compose exec matomo console custom-matomo-js:update
-docker compose ps matomo
-docker compose logs --tail=100 matomo
-```
-
-After verifying Matomo, restart the archiver:
-
-```sh
-docker compose up -d --force-recreate archiver
-```
-
-If you blocked public traffic, restore it after verification. Otherwise, the
-example's published port 80 accepts requests as soon as Matomo starts. No
-separate traffic block is needed while Matomo is stopped. If the migration
-fails, leave Matomo and archiving stopped and follow Matomo's recovery guidance.
-
-The two generated tracker files, `matomo.js` and `piwik.js`, are writable by
-Matomo so plugin tracker extensions work. They start from the new release's
-baseline when the container is recreated; run the regeneration command even
-when recreating the same image. GeoIP downloads, custom logos and generated Tag
-Manager files survive recreation. Tag Manager retains its standard `/js/`
-public URLs; a dedicated storage directory and Apache alias separate generated
-containers from the upstream JavaScript shipped in each release.
-
-**Optional digest pinning:** Exact release tags are not moved by the workflow.
-For content-based verification even if a registry tag is changed, run
-`docker buildx imagetools inspect ghcr.io/tuuliplus/matomo-apache-image:matomo-5.14.3-image-0.1.0`.
-Use its reported digest in Compose instead of the tag, for example
-`ghcr.io/tuuliplus/matomo-apache-image@sha256:<digest-from-inspect>`. Replace
-the placeholder with the full digest. A digest identifies the image content
-even if a registry tag is changed or deleted.
-
-## Scheduled Archiving
-
-This image disables browser-triggered archiving by default
-(`enable_browser_archiving_triggering = 0`), so keep a scheduled archiver
-enabled to generate reports.
-
-The Compose example includes an `archiver` service that runs Matomo's archive
-command as `www-data` using the required `MATOMO_ARCHIVE_SCHEDULE` from `.env`.
-The example schedule runs every five minutes; use a five-field cron schedule such
-as `*/15 * * * *` to run every 15 minutes. The service shares the web
-container's state, configuration and custom plugins. Schedules use the container's
-timezone (UTC by default). Output and errors from each run appear in
-`docker compose logs archiver`; no output is expected before the first run.
-Cron opens the container log as root, then runs Matomo as `www-data`.
-For deployments without the example service, schedule the command separately:
-
-```sh
-docker compose exec matomo console core:archive --url=https://analytics.example.com/
-```
-
-Ensure the scheduled command succeeds before relying on archived reports.
-
-## Podman
-
-The image uses ordinary OCI/container features. With a Compose provider
-installed, copy `compose.example.yaml` to `compose.yaml` as above and run
-`podman compose up -d`.
-
-Rootless Podman is supported using its normal user namespace: container root
-is not host root. Do not override the container user on the first start; the
-official PHP/Apache startup and state initialization expect container root.
-Apache workers run as `www-data`. For SELinux, `:Z` labels a mount for one
-container; use `:z` when intentionally sharing directories with other
-containers. The example uses `:z` for `config` and `plugins`, which are mounted
-by both `matomo` and `archiver`, and `:Z` for the optional Apache and PHP
-configuration directories, which are mounted only by `matomo`. These options
-relabel host paths, so use them only with dedicated deployment directories,
-not broad host directories. Named volumes avoid manual UID mapping for writable
-state.
+Both build stages use the shared `PHP_IMAGE` build argument in the Dockerfile,
+so changing the base image only requires one edit there.
 
 ## Testing
 
@@ -597,45 +635,6 @@ future release builds run the same acceptance tests.
 These are filesystem and HTTP-access protections, not a guarantee against every
 vulnerability. Mounted PHP plugins are trusted executable code. Host access,
 database security, TLS, backups and timely updates remain operator responsibilities.
-
-## Image Tags
-
-Each published tag names both the Matomo release and this image's version. For
-example, a release with Matomo `6.0.0` and image `0.1.0` has these tags:
-
-| Tag | Tracks |
-| --- | --- |
-| `matomo-6.0.0-image-0.1.0` | This exact combined release; not moved by the workflow |
-| `matomo-6.0-image-0.1` | Matomo `6.0.x` and image `0.1.x` |
-| `matomo-6-image-0.1` | Matomo `6.x.x` and image `0.1.x` |
-
-Convenience tags select the numerically newest available Matomo release, then
-the newest image version within the specified range. Before image version 1.0,
-both convenience tags use the image's minor line as the compatibility boundary;
-after 1.0, a major tag such as `matomo-6-image-1` follows image `1.x.x`, while
-a minor tag such as `matomo-6.0-image-1.2` follows image `1.2.x`. They can
-move as new releases are published; they do not prevent breaking changes in
-Matomo itself.
-The workflow tracks Matomo 5 and the current stable release, not every older
-patch or intermediate major. An older combination might never be published or
-receive new image updates. The workflow does not publish `latest` or
-unqualified Matomo version tags. If only Matomo 5 has a new release, it can
-appear newest in GHCR; select a tag explicitly rather than relying on that display.
-
-> **Pre-1.0 compatibility:** Compatibility within an image minor line such as
-> `0.1.x` is best effort, not a guarantee.
-
-A new release pulls the pinned PHP tag and installs current Debian packages
-needed for the build. Consequently, two Matomo releases with the same image
-version can contain different Debian package updates. Tests reduce but cannot
-eliminate the risk of incompatibility. Debian fixes are not rolled out until a
-new Matomo or image release triggers a build.
-
-Each image version has a GitHub release named after its `image-v*` tag, such as
-`image-v0.2.0`, listing the image changes since the previous release.
-Matomo-only rebuilds keep the same image version and release. See
-[RELEASING.md](RELEASING.md) for how image versions are chosen, tested and
-published.
 
 ## Configuration Rationale
 
