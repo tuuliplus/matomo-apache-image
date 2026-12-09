@@ -101,6 +101,12 @@ const noteGroups = [
   ['Other changes', () => true],
 ];
 
+// The repository's GHCR packages section, where the published image and its
+// pull commands are documented.
+const packagesUrl = 'https://github.com/tuuliplus/matomo-apache-image/pkgs/container/matomo-apache-image';
+const packagesLine =
+  `Check the [packages section](${packagesUrl}) for the available image tags and pull instructions.`;
+
 // Describe the image changes since the last version that has a published
 // release. A reserved version whose publication never finished has no
 // release, so its changes are listed in the next release instead of being lost.
@@ -117,7 +123,9 @@ export function releaseNotes(version, releasedTags) {
     .sort((a, b) => a.index - b.index);
   // Before the first GitHub release exists, start from the oldest reserved version.
   const previous = earlier.find(({ name }) => releasedTags.includes(name)) ?? earlier.at(-1);
-  if (!previous) return 'Initial image release.\n';
+  if (!previous) {
+    return `Initial image release.\n\nThe published image and its download instructions are in the [packages section](${packagesUrl}).\n`;
+  }
 
   const commits = imageCommits(history.slice(0, previous.index))
     .map((commit) => ({ ...commit, parsed: parser.parse(commit.message) }));
@@ -140,6 +148,7 @@ export function releaseNotes(version, releasedTags) {
       }
     }
   }
+  lines.push('', packagesLine);
   return `${lines.join('\n')}\n`;
 }
 
