@@ -4,7 +4,7 @@ import preset from 'conventional-changelog-conventionalcommits';
 import { CommitParser } from 'conventional-commits-parser';
 import { stableVersion } from '../../image/resolve-version.mjs';
 
-const baseline = '403afaad335e5d01fa0ec0c3cafa0e62bdfdbe0f';
+const baseline = '8ef9caaa732565ac67760f325202527058f6f44b';
 const baselineVersion = '0.1.1';
 // Version-affecting paths; keep in sync with .github/scripts/image-changes.sh.
 const imagePaths = ['Dockerfile', '.dockerignore', 'LICENSE', 'image/'];

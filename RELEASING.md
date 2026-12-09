@@ -46,7 +46,7 @@ introduced. Changes only to workflow, tests or documentation do not
 advance the image version. A non-conventional image-changing commit on `main`
 stops version selection until its history is corrected.
 
-The starting point is image `0.1.1` at commit `403afaa`. After tests pass, the
+The starting point is image `0.1.1` at commit `8ef9caa`. After tests pass, the
 workflow reserves each image version with a Git tag such as `image-v0.2.0`
 before publishing any exact image tags. The reservation can exist even if
 publication later fails; retry the workflow to finish it. If newer image

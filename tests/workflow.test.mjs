@@ -390,7 +390,7 @@ test('versions follow reserved tags and unreleased image commits', (t) => {
   git('config', 'user.name', 'Workflow test');
   git('config', 'user.email', 'workflow-test@example.invalid');
   git('config', 'commit.gpgsign', 'false');
-  git('fetch', '-q', fileURLToPath(new URL('..', import.meta.url)), '403afaad335e5d01fa0ec0c3cafa0e62bdfdbe0f');
+  git('fetch', '-q', fileURLToPath(new URL('..', import.meta.url)), '8ef9caaa732565ac67760f325202527058f6f44b');
   git('checkout', '-q', '--detach', 'FETCH_HEAD');
   const versionScript = fileURLToPath(new URL('../.github/scripts/image-version.mjs', import.meta.url));
   const version = () => execFileSync('node', [versionScript, 'version'], {
@@ -430,7 +430,7 @@ test('merged branches are versioned from their conventional commits, not merge c
   git('config', 'user.email', 'workflow-test@example.invalid');
   git('config', 'commit.gpgsign', 'false');
   // The version script needs this baseline in the first-parent history.
-  git('fetch', '-q', fileURLToPath(new URL('..', import.meta.url)), '403afaad335e5d01fa0ec0c3cafa0e62bdfdbe0f');
+  git('fetch', '-q', fileURLToPath(new URL('..', import.meta.url)), '8ef9caaa732565ac67760f325202527058f6f44b');
   git('checkout', '-q', '-B', 'main', 'FETCH_HEAD');
   const versionScript = fileURLToPath(new URL('../.github/scripts/image-version.mjs', import.meta.url));
   const version = () => execFileSync('node', [versionScript, 'version'], {
@@ -492,7 +492,7 @@ test('merged-branch checks run on every pull request and merge queue before merg
   git('config', 'user.name', 'Workflow test');
   git('config', 'user.email', 'workflow-test@example.invalid');
   git('config', 'commit.gpgsign', 'false');
-  git('fetch', '-q', fileURLToPath(new URL('..', import.meta.url)), '403afaad335e5d01fa0ec0c3cafa0e62bdfdbe0f');
+  git('fetch', '-q', fileURLToPath(new URL('..', import.meta.url)), '8ef9caaa732565ac67760f325202527058f6f44b');
   git('checkout', '-q', '-B', 'main', 'FETCH_HEAD');
   const versionScript = fileURLToPath(new URL('../.github/scripts/image-version.mjs', import.meta.url));
   const merge = (title, ...commits) => {
@@ -527,7 +527,7 @@ test('release notes group image changes since the previous published release', (
   git('config', 'user.name', 'Workflow test');
   git('config', 'user.email', 'workflow-test@example.invalid');
   git('config', 'commit.gpgsign', 'false');
-  git('fetch', '-q', fileURLToPath(new URL('..', import.meta.url)), '403afaad335e5d01fa0ec0c3cafa0e62bdfdbe0f');
+  git('fetch', '-q', fileURLToPath(new URL('..', import.meta.url)), '8ef9caaa732565ac67760f325202527058f6f44b');
   git('checkout', '-q', '-B', 'main', 'FETCH_HEAD');
   const versionScript = fileURLToPath(new URL('../.github/scripts/image-version.mjs', import.meta.url));
   const notes = (version, released = []) => execFileSync('node', [versionScript, 'notes'], {
