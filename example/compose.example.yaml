@@ -1,7 +1,7 @@
 # Copy this example to compose.yaml and adjust it for your installation.
 # Keep Matomo and its database together for a simple starting setup.
 # Keep both Matomo services on the same release by changing this image tag once.
-x-matomo-image: &matomo-image ghcr.io/tuuliplus/matomo-image-apache:matomo-6.0.0-image-0.1.0
+x-matomo-image: &matomo-image ghcr.io/tuuliplus/matomo-image-apache:matomo-6.0.0-image-0.1.1
 
 services:
   # Use this name so the commands in the README work without changes.

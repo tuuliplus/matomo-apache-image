@@ -46,7 +46,7 @@ introduced. Changes only to workflow, tests or documentation do not
 advance the image version. A non-conventional image-changing commit on `main`
 stops version selection until its history is corrected.
 
-The starting point is image `0.1.0` at commit `3be5729`. After tests pass, the
+The starting point is image `0.1.1` at commit `403afaa`. After tests pass, the
 workflow reserves each image version with a Git tag such as `image-v0.2.0`
 before publishing any exact image tags. The reservation can exist even if
 publication later fails; retry the workflow to finish it. If newer image
@@ -76,7 +76,7 @@ between two versions without GitHub, list the commits between their tags, for
 example:
 
 ```sh
-git log --no-merges image-v0.1.0..image-v0.2.0 -- Dockerfile .dockerignore LICENSE image/
+git log --no-merges image-v0.1.1..image-v0.2.0 -- Dockerfile .dockerignore LICENSE image/
 ```
 
 ## Building and Publishing Images
@@ -151,7 +151,7 @@ After pushing this project:
    See GitHub's [token permissions guide](https://docs.github.com/en/actions/tutorials/authenticate-with-github_token).
 4. Run the workflow on `main` (or let the push trigger it).
 5. Verify an anonymous pull of a published combined tag, for example
-   `ghcr.io/tuuliplus/matomo-image-apache:matomo-6.0.0-image-0.1.0` if that
+   `ghcr.io/tuuliplus/matomo-image-apache:matomo-6.0.0-image-0.1.1` if that
    combination was selected.
 
 GitHub schedules can be delayed and are disabled after prolonged inactivity in
