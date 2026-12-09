@@ -546,6 +546,9 @@ test('release notes group image changes since the previous published release', (
   git('config', 'user.name', 'Workflow test');
   git('config', 'user.email', 'workflow-test@example.invalid');
   git('config', 'commit.gpgsign', 'false');
+  // Name the initial branch explicitly: git init uses the environment's
+  // default branch name, which is not always main.
+  git('checkout', '-q', '-b', 'main');
   writeFileSync(join(dir, 'README.md'), 'initial\n');
   git('add', 'README.md');
   git('commit', '-qm', 'Initial commit');
