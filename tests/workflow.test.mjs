@@ -390,7 +390,7 @@ test('versions follow reserved tags and unreleased image commits', (t) => {
   git('config', 'user.name', 'Workflow test');
   git('config', 'user.email', 'workflow-test@example.invalid');
   git('config', 'commit.gpgsign', 'false');
-  git('fetch', '-q', fileURLToPath(new URL('..', import.meta.url)), '3be572917344f310aa50c36f0ff633e530b2e3c5');
+  git('fetch', '-q', fileURLToPath(new URL('..', import.meta.url)), '403afaad335e5d01fa0ec0c3cafa0e62bdfdbe0f');
   git('checkout', '-q', '--detach', 'FETCH_HEAD');
   const versionScript = fileURLToPath(new URL('../.github/scripts/image-version.mjs', import.meta.url));
   const version = () => execFileSync('node', [versionScript, 'version'], {
@@ -401,13 +401,13 @@ test('versions follow reserved tags and unreleased image commits', (t) => {
     git('add', path);
     git('commit', '-qm', message);
   };
-  assert.equal(version(), '0.1.0');
-  git('tag', 'image-v0.1.0');
-  assert.equal(version(), '0.1.0');
+  assert.equal(version(), '0.1.1');
+  git('tag', 'image-v0.1.1');
+  assert.equal(version(), '0.1.1');
   commit('Dockerfile', 'changed\n', 'fix: repair image');
-  assert.equal(version(), '0.1.1');
+  assert.equal(version(), '0.1.2');
   commit('README.md', 'changed\n', 'feat: document image');
-  assert.equal(version(), '0.1.1');
+  assert.equal(version(), '0.1.2');
   commit('Dockerfile', 'changed again\n', 'feat: add feature');
   assert.equal(version(), '0.2.0');
   git('tag', 'image-v0.2.0');
@@ -430,7 +430,7 @@ test('merged branches are versioned from their conventional commits, not merge c
   git('config', 'user.email', 'workflow-test@example.invalid');
   git('config', 'commit.gpgsign', 'false');
   // The version script needs this baseline in the first-parent history.
-  git('fetch', '-q', fileURLToPath(new URL('..', import.meta.url)), '3be572917344f310aa50c36f0ff633e530b2e3c5');
+  git('fetch', '-q', fileURLToPath(new URL('..', import.meta.url)), '403afaad335e5d01fa0ec0c3cafa0e62bdfdbe0f');
   git('checkout', '-q', '-B', 'main', 'FETCH_HEAD');
   const versionScript = fileURLToPath(new URL('../.github/scripts/image-version.mjs', import.meta.url));
   const version = () => execFileSync('node', [versionScript, 'version'], {
@@ -449,13 +449,13 @@ test('merged branches are versioned from their conventional commits, not merge c
     git('branch', '-q', '-D', 'feature');
   };
   const mergeTitle = (number) => `Merge pull request #${number} from test/feature`;
-  assert.equal(version(), '0.1.0');
+  assert.equal(version(), '0.1.1');
   // The merge commit's own message is not Conventional; the merged fix drives the bump.
   merge(mergeTitle(1), ['Dockerfile', 'changed\n', 'fix: repair image']);
-  assert.equal(version(), '0.1.1');
+  assert.equal(version(), '0.1.2');
   // A merge whose branch only touches non-image files leaves the version alone.
   merge(mergeTitle(2), ['README.md', 'changed\n', 'docs: clarify deployment']);
-  assert.equal(version(), '0.1.1');
+  assert.equal(version(), '0.1.2');
   // The strongest bump across all merged branch commits wins.
   merge(mergeTitle(3),
     ['Dockerfile', 'docs merge\n', 'docs: explain image'],
@@ -492,7 +492,7 @@ test('merged-branch checks run on every pull request and merge queue before merg
   git('config', 'user.name', 'Workflow test');
   git('config', 'user.email', 'workflow-test@example.invalid');
   git('config', 'commit.gpgsign', 'false');
-  git('fetch', '-q', fileURLToPath(new URL('..', import.meta.url)), '3be572917344f310aa50c36f0ff633e530b2e3c5');
+  git('fetch', '-q', fileURLToPath(new URL('..', import.meta.url)), '403afaad335e5d01fa0ec0c3cafa0e62bdfdbe0f');
   git('checkout', '-q', '-B', 'main', 'FETCH_HEAD');
   const versionScript = fileURLToPath(new URL('../.github/scripts/image-version.mjs', import.meta.url));
   const merge = (title, ...commits) => {
@@ -527,7 +527,7 @@ test('release notes group image changes since the previous published release', (
   git('config', 'user.name', 'Workflow test');
   git('config', 'user.email', 'workflow-test@example.invalid');
   git('config', 'commit.gpgsign', 'false');
-  git('fetch', '-q', fileURLToPath(new URL('..', import.meta.url)), '3be572917344f310aa50c36f0ff633e530b2e3c5');
+  git('fetch', '-q', fileURLToPath(new URL('..', import.meta.url)), '403afaad335e5d01fa0ec0c3cafa0e62bdfdbe0f');
   git('checkout', '-q', '-B', 'main', 'FETCH_HEAD');
   const versionScript = fileURLToPath(new URL('../.github/scripts/image-version.mjs', import.meta.url));
   const notes = (version, released = []) => execFileSync('node', [versionScript, 'notes'], {
