@@ -103,7 +103,7 @@ const noteGroups = [
 
 // The repository's GHCR packages section, where the published image and its
 // pull commands are documented.
-const packagesUrl = 'https://github.com/tuuliplus/matomo-apache-image/pkgs/container/matomo-apache-image';
+const packagesUrl = 'https://github.com/tuuliplus/matomo-image-apache/pkgs/container/matomo-image-apache';
 const packagesLine =
   `Check the [packages section](${packagesUrl}) for the available image tags and pull instructions.`;
 

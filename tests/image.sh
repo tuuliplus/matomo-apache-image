@@ -2,7 +2,7 @@
 set -eu
 
 runtime="${CONTAINER_RUNTIME:-docker}"
-image="${1:-matomo-apache-image:test}"
+image="${1:-matomo-image-apache:test}"
 platform="linux/$("$runtime" image inspect "$image" --format '{{.Architecture}}')"
 root="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
 temporary="$(mktemp -d)"
