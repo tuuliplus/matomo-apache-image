@@ -47,7 +47,7 @@ LABEL org.opencontainers.image.title="Matomo Apache" \
       # Explain how this image is used without implying it is the official Matomo image.
       org.opencontainers.image.description="Image-managed Matomo with directory-mounted configuration and plugins" \
       # Help users find the source and connect the GitHub package to this repository.
-      org.opencontainers.image.source="https://github.com/tuuliplus/matomo-apache-image" \
+      org.opencontainers.image.source="https://github.com/tuuliplus/matomo-image-apache" \
       # Show the included Matomo version even if the registry tag later points to a different build.
       org.opencontainers.image.version="${MATOMO_VERSION}"
 

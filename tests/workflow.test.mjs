@@ -153,7 +153,7 @@ test('test-only runs pull public images without registry authentication', () => 
   assert.doesNotMatch(testJob, /docker\/login-action|packages: read/);
   const save = steps.find((step) => step.startsWith('name: Save tested architecture image\n'));
   assert.match(save, /if: needs\.changes\.outputs\.build == 'true' && github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/main'/);
-  assert.match(save, /docker save .* matomo-apache-image:test/);
+  assert.match(save, /docker save .* matomo-image-apache:test/);
   assert.doesNotMatch(testJob, /docker push/);
   assert.match(testJob, /retention-days: 1/);
   assert.match(testJob, /overwrite: true/);
@@ -539,9 +539,9 @@ test('release notes group image changes since the previous published release', (
     git('commit', '-qm', message);
     return git('rev-parse', '--short=7', 'HEAD');
   };
-  const packagesNote = 'Check the [packages section](https://github.com/tuuliplus/matomo-apache-image/pkgs/container/matomo-apache-image) for the available image tags and pull instructions.';
+  const packagesNote = 'Check the [packages section](https://github.com/tuuliplus/matomo-image-apache/pkgs/container/matomo-image-apache) for the available image tags and pull instructions.';
   git('tag', 'image-v0.1.0');
-  assert.equal(notes('0.1.0'), `Initial image release.\n\nThe published image and its download instructions are in the [packages section](https://github.com/tuuliplus/matomo-apache-image/pkgs/container/matomo-apache-image).\n`);
+  assert.equal(notes('0.1.0'), `Initial image release.\n\nThe published image and its download instructions are in the [packages section](https://github.com/tuuliplus/matomo-image-apache/pkgs/container/matomo-image-apache).\n`);
 
   // A pull request merged with a merge commit contributes its own commits.
   git('checkout', '-q', '-b', 'feature');

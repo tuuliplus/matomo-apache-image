@@ -1,4 +1,4 @@
-# Matomo Apache Image
+# Matomo Image Apache
 
 An image-managed Matomo installation for Docker and Podman, based directly on
 the official `php:8.4.28-apache-trixie` image. Here, `trixie` means Debian 13,
@@ -7,8 +7,8 @@ deliberate. Images are built for the latest stable **Matomo 5** release
 (baseline **5.14.3**) and the latest stable Matomo release (baseline **6.0.0**).
 
 ```text
-ghcr.io/tuuliplus/matomo-apache-image:matomo-6-image-0.1
-ghcr.io/tuuliplus/matomo-apache-image:matomo-5-image-0.1
+ghcr.io/tuuliplus/matomo-image-apache:matomo-6-image-0.1
+ghcr.io/tuuliplus/matomo-image-apache:matomo-5-image-0.1
 ```
 
 Tags identify Matomo's version separately from this image's version. The image
@@ -151,7 +151,7 @@ The image's default configuration disables Matomo's web-UI code updater
 (`enable_auto_update = 0` in
 [`image/common.config.ini.php`](./image/common.config.ini.php)). Update Matomo
 by replacing the image. For routine deployments, specify a Matomo version tag,
-such as `ghcr.io/tuuliplus/matomo-apache-image:matomo-5.14.3-image-0.1.0`,
+such as `ghcr.io/tuuliplus/matomo-image-apache:matomo-5.14.3-image-0.1.0`,
 choosing a combination that has been published. Exact combined release tags
 are not moved by the publishing workflow; convenience tags such as
 `matomo-5-image-0.1` can move. See
@@ -232,9 +232,9 @@ containers from the upstream JavaScript shipped in each release.
 
 **Optional digest pinning:** Exact release tags are not moved by the workflow.
 For content-based verification even if a registry tag is changed, run
-`docker buildx imagetools inspect ghcr.io/tuuliplus/matomo-apache-image:matomo-5.14.3-image-0.1.0`.
+`docker buildx imagetools inspect ghcr.io/tuuliplus/matomo-image-apache:matomo-5.14.3-image-0.1.0`.
 Use its reported digest in Compose instead of the tag, for example
-`ghcr.io/tuuliplus/matomo-apache-image@sha256:<digest-from-inspect>`. Replace
+`ghcr.io/tuuliplus/matomo-image-apache@sha256:<digest-from-inspect>`. Replace
 the placeholder with the full digest. A digest identifies the image content
 even if a registry tag is changed or deleted.
 
@@ -424,7 +424,7 @@ updated. To enable a module, build a small image on top of this one and run
 `a2enmod` at build time:
 
 ```dockerfile
-FROM ghcr.io/tuuliplus/matomo-apache-image:matomo-6.0.0-image-0.1.0
+FROM ghcr.io/tuuliplus/matomo-image-apache:matomo-6.0.0-image-0.1.0
 RUN a2enmod rewrite
 ```
 
@@ -525,10 +525,10 @@ documentation for current compatibility and requirements before using it.
 To build locally instead of pulling from GHCR:
 
 ```sh
-docker build --pull -t matomo-apache-image:local .
+docker build --pull -t matomo-image-apache:local .
 ```
 
-Set the Compose service's `image` to `matomo-apache-image:local`. A specific
+Set the Compose service's `image` to `matomo-image-apache:local`. A specific
 release can be built with `--build-arg MATOMO_VERSION=5.14.3`; the default local
 build stays at the Matomo 6 baseline in the Dockerfile, whereas publishing CI
 resolves both the latest Matomo 5 and current stable releases.
@@ -549,13 +549,13 @@ integration test.
 ```sh
 npm ci --ignore-scripts
 node --test tests/resolve-version.test.mjs tests/workflow.test.mjs
-docker build --pull -t matomo-apache-image:test .
-sh tests/image.sh matomo-apache-image:test
-docker build --pull --build-arg MATOMO_VERSION=5.14.3 -t matomo-apache-image:test-5 .
-sh tests/image.sh matomo-apache-image:test-5
+docker build --pull -t matomo-image-apache:test .
+sh tests/image.sh matomo-image-apache:test
+docker build --pull --build-arg MATOMO_VERSION=5.14.3 -t matomo-image-apache:test-5 .
+sh tests/image.sh matomo-image-apache:test-5
 # On a Podman host:
-podman build --pull -t matomo-apache-image:test .
-CONTAINER_RUNTIME=podman sh tests/image.sh matomo-apache-image:test
+podman build --pull -t matomo-image-apache:test .
+CONTAINER_RUNTIME=podman sh tests/image.sh matomo-image-apache:test
 ```
 
 The integration test creates and removes its own containers, network and state

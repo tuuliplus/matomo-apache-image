@@ -1,5 +1,5 @@
 {
-  "name": "matomo-apache-image",
+  "name": "matomo-image-apache",
   "private": true,
   "scripts": {
     "prepare": "husky"
