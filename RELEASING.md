@@ -17,9 +17,11 @@ examined for a version bump. Pull request titles are not checked, so write the
 Conventional Commit message in the branch's commits before merging. The same
 commit-history logic runs on every pull request and merge queue commit, so a
 non-conventional commit fails the workflow before merging, even when the
-change does not affect the image. For a breaking change, use `!` in the commit
-type (for example, `feat!: remove an option`) or include a `BREAKING CHANGE:`
-footer. Maintainers are responsible for marking breaking changes.
+change does not affect the image. Until the first image version is reserved
+with a tag, the check passes without examining history, because the first
+release is `0.1.0` regardless of commit messages. For a breaking change, use
+`!` in the commit type (for example, `feat!: remove an option`) or include a
+`BREAKING CHANGE:` footer. Maintainers are responsible for marking breaking changes.
 
 After installing the project dependencies with `npm install`, a local Git hook
 checks each commit message against `@commitlint/config-conventional` and limits
@@ -46,7 +48,8 @@ introduced. Changes only to workflow, tests or documentation do not
 advance the image version. A non-conventional image-changing commit on `main`
 stops version selection until its history is corrected.
 
-The starting point is image `0.1.1` at commit `8ef9caa`. After tests pass, the
+The newest reserved version is the source of truth for the next bump; without
+any reserved version, the first release is `0.1.0`. After tests pass, the
 workflow reserves each image version with a Git tag such as `image-v0.2.0`
 before publishing any exact image tags. The reservation can exist even if
 publication later fails; retry the workflow to finish it. If newer image
@@ -76,7 +79,7 @@ between two versions without GitHub, list the commits between their tags, for
 example:
 
 ```sh
-git log --no-merges image-v0.1.1..image-v0.2.0 -- Dockerfile .dockerignore LICENSE image/
+git log --no-merges image-v0.1.0..image-v0.2.0 -- Dockerfile .dockerignore LICENSE image/
 ```
 
 ## Building and Publishing Images

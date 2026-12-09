@@ -382,7 +382,7 @@ test('conventional messages select the strongest compatible version bump', () =>
   assert.equal(nextVersion('1.2.3', 'breaking'), '2.0.0');
 });
 
-test('versions follow reserved tags and unreleased image commits', (t) => {
+test('the first release is 0.1.0 and versions follow reserved tags afterwards', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'matomo-version-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
@@ -390,8 +390,6 @@ test('versions follow reserved tags and unreleased image commits', (t) => {
   git('config', 'user.name', 'Workflow test');
   git('config', 'user.email', 'workflow-test@example.invalid');
   git('config', 'commit.gpgsign', 'false');
-  git('fetch', '-q', fileURLToPath(new URL('..', import.meta.url)), '8ef9caaa732565ac67760f325202527058f6f44b');
-  git('checkout', '-q', '--detach', 'FETCH_HEAD');
   const versionScript = fileURLToPath(new URL('../.github/scripts/image-version.mjs', import.meta.url));
   const version = () => execFileSync('node', [versionScript, 'version'], {
     cwd: dir, encoding: 'utf8', env: { ...process.env, HEAD_SHA: '' },
@@ -401,13 +399,16 @@ test('versions follow reserved tags and unreleased image commits', (t) => {
     git('add', path);
     git('commit', '-qm', message);
   };
-  assert.equal(version(), '0.1.1');
-  git('tag', 'image-v0.1.1');
-  assert.equal(version(), '0.1.1');
+  // Without a reserved version, the first image-changing commit makes the
+  // initial 0.1.0 release.
+  commit('Dockerfile', 'initial\n', 'fix: initial image');
+  assert.equal(version(), '0.1.0');
+  git('tag', 'image-v0.1.0');
+  assert.equal(version(), '0.1.0');
   commit('Dockerfile', 'changed\n', 'fix: repair image');
-  assert.equal(version(), '0.1.2');
+  assert.equal(version(), '0.1.1');
   commit('README.md', 'changed\n', 'feat: document image');
-  assert.equal(version(), '0.1.2');
+  assert.equal(version(), '0.1.1');
   commit('Dockerfile', 'changed again\n', 'feat: add feature');
   assert.equal(version(), '0.2.0');
   git('tag', 'image-v0.2.0');
@@ -429,9 +430,12 @@ test('merged branches are versioned from their conventional commits, not merge c
   git('config', 'user.name', 'Workflow test');
   git('config', 'user.email', 'workflow-test@example.invalid');
   git('config', 'commit.gpgsign', 'false');
-  // The version script needs this baseline in the first-parent history.
-  git('fetch', '-q', fileURLToPath(new URL('..', import.meta.url)), '8ef9caaa732565ac67760f325202527058f6f44b');
-  git('checkout', '-q', '-B', 'main', 'FETCH_HEAD');
+  // The merge helper expects main to exist, so start from an initial commit.
+  // Without a reserved version, its image change makes the first release 0.1.0.
+  git('checkout', '-q', '-b', 'main');
+  writeFileSync(join(dir, 'Dockerfile'), 'initial\n');
+  git('add', 'Dockerfile');
+  git('commit', '-qm', 'feat: initial image');
   const versionScript = fileURLToPath(new URL('../.github/scripts/image-version.mjs', import.meta.url));
   const version = () => execFileSync('node', [versionScript, 'version'], {
     cwd: dir, encoding: 'utf8', env: { ...process.env, HEAD_SHA: '' },
@@ -449,15 +453,20 @@ test('merged branches are versioned from their conventional commits, not merge c
     git('branch', '-q', '-D', 'feature');
   };
   const mergeTitle = (number) => `Merge pull request #${number} from test/feature`;
-  assert.equal(version(), '0.1.1');
-  // The merge commit's own message is not Conventional; the merged fix drives the bump.
+  // The root commit's image change is the 0.1.0 release; nothing is reserved
+  // yet, so the merged fix keeps the version at 0.1.0 until it is tagged.
+  assert.equal(version(), '0.1.0');
   merge(mergeTitle(1), ['Dockerfile', 'changed\n', 'fix: repair image']);
-  assert.equal(version(), '0.1.2');
+  assert.equal(version(), '0.1.0');
+  git('tag', 'image-v0.1.0');
+  // The merge commit's own message is not Conventional; the merged fix drives the bump.
+  merge(mergeTitle(2), ['Dockerfile', 'changed again\n', 'fix: repair image']);
+  assert.equal(version(), '0.1.1');
   // A merge whose branch only touches non-image files leaves the version alone.
-  merge(mergeTitle(2), ['README.md', 'changed\n', 'docs: clarify deployment']);
-  assert.equal(version(), '0.1.2');
+  merge(mergeTitle(3), ['README.md', 'changed\n', 'docs: clarify deployment']);
+  assert.equal(version(), '0.1.1');
   // The strongest bump across all merged branch commits wins.
-  merge(mergeTitle(3),
+  merge(mergeTitle(4),
     ['Dockerfile', 'docs merge\n', 'docs: explain image'],
     ['Dockerfile', 'feat merge\n', 'feat: add feature'],
     ['Dockerfile', 'breaking merge\n', 'chore!: restructure']);
@@ -465,7 +474,7 @@ test('merged branches are versioned from their conventional commits, not merge c
   git('tag', 'image-v0.2.0');
   assert.equal(version(), '0.2.0');
   // A non-conventional branch commit still stops version selection.
-  merge(mergeTitle(4), ['Dockerfile', 'invalid merge\n', 'not conventional']);
+  merge(mergeTitle(5), ['Dockerfile', 'invalid merge\n', 'not conventional']);
   assert.notEqual(spawnSync('node', [versionScript, 'version'], {
     cwd: dir, env: { ...process.env, HEAD_SHA: '' },
   }).status, 0);
@@ -492,8 +501,14 @@ test('merged-branch checks run on every pull request and merge queue before merg
   git('config', 'user.name', 'Workflow test');
   git('config', 'user.email', 'workflow-test@example.invalid');
   git('config', 'commit.gpgsign', 'false');
-  git('fetch', '-q', fileURLToPath(new URL('..', import.meta.url)), '8ef9caaa732565ac67760f325202527058f6f44b');
-  git('checkout', '-q', '-B', 'main', 'FETCH_HEAD');
+  // The merge helper expects a main branch to exist with an initial commit.
+  // The commit must be non-image so the reserved tag below anchors a scan
+  // that does not include it: without a reserved version, checks pass
+  // without scanning history, because the first release is 0.1.0 anyway.
+  git('checkout', '-q', '-b', 'main');
+  writeFileSync(join(dir, 'README.md'), 'initial\n');
+  git('add', 'README.md');
+  git('commit', '-qm', 'Initial commit');
   const versionScript = fileURLToPath(new URL('../.github/scripts/image-version.mjs', import.meta.url));
   const merge = (title, ...commits) => {
     git('checkout', '-q', '-b', 'feature');
@@ -511,12 +526,16 @@ test('merged-branch checks run on every pull request and merge queue before merg
   });
   // A merge whose branch commits are conventional passes before merging.
   merge('Merge pull request #1 from test/feature', ['Dockerfile', 'changed\n', 'fix: repair image']);
+  git('tag', 'image-v0.1.0');
   const valid = checkMerge(git('rev-parse', 'HEAD'));
   assert.equal(valid.status, 0, valid.stderr);
   assert.match(valid.stdout, /Conventional Commit messages/);
   // A merge introducing a non-conventional image commit fails before merging.
   merge('Merge pull request #2 from test/feature', ['Dockerfile', 'invalid\n', 'not conventional']);
-  assert.notEqual(checkMerge(git('rev-parse', 'HEAD')).status, 0);
+  const invalidSha = git('rev-parse', 'HEAD');
+  const invalid = checkMerge(invalidSha);
+  assert.notEqual(invalid.status, 0,
+    `check-pr unexpectedly passed for ${invalidSha}: ${invalid.stdout} ${invalid.stderr}`);
 });
 
 test('release notes group image changes since the previous published release', (t) => {
@@ -527,8 +546,9 @@ test('release notes group image changes since the previous published release', (
   git('config', 'user.name', 'Workflow test');
   git('config', 'user.email', 'workflow-test@example.invalid');
   git('config', 'commit.gpgsign', 'false');
-  git('fetch', '-q', fileURLToPath(new URL('..', import.meta.url)), '8ef9caaa732565ac67760f325202527058f6f44b');
-  git('checkout', '-q', '-B', 'main', 'FETCH_HEAD');
+  writeFileSync(join(dir, 'README.md'), 'initial\n');
+  git('add', 'README.md');
+  git('commit', '-qm', 'Initial commit');
   const versionScript = fileURLToPath(new URL('../.github/scripts/image-version.mjs', import.meta.url));
   const notes = (version, released = []) => execFileSync('node', [versionScript, 'notes'], {
     cwd: dir, encoding: 'utf8', env: { ...process.env, IMAGE_VERSION: version, RELEASED_TAGS: released.join('\n') },
