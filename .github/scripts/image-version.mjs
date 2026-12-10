@@ -4,8 +4,6 @@ import preset from 'conventional-changelog-conventionalcommits';
 import { CommitParser } from 'conventional-commits-parser';
 import { stableVersion } from '../../image/resolve-version.mjs';
 
-const baseline = '8ef9caaa732565ac67760f325202527058f6f44b';
-const baselineVersion = '0.1.1';
 // Version-affecting paths; keep in sync with .github/scripts/image-changes.sh.
 const imagePaths = ['Dockerfile', '.dockerignore', 'LICENSE', 'image/'];
 const parser = new CommitParser((await preset()).parser);
@@ -49,25 +47,31 @@ export function nextVersion(version, type) {
 
 export function resolveImageVersion(head) {
   const history = git('rev-list', '--first-parent', head).split('\n');
-  const baselineIndex = history.indexOf(baseline);
-  if (baselineIndex < 0) throw new Error('Image version baseline is not in first-parent history');
-  const relevantHistory = history.slice(0, baselineIndex + 1);
-  let version = baselineVersion;
-  let releaseIndex = baselineIndex;
+  // The newest reserved version is the single source of truth; without one,
+  // the first release is 0.1.0 itself.
+  let version = null;
+  let releaseIndex = history.length;
   for (const tag of git('tag', '--list', 'image-v*').split('\n').filter(Boolean)) {
     const match = /^image-v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/.exec(tag);
     if (!match) throw new Error(`Invalid image release tag: ${tag}`);
     const commit = git('rev-parse', `${tag}^{commit}`);
-    const index = relevantHistory.indexOf(commit);
-    if (index >= 0 && index < releaseIndex) {
+    const index = history.indexOf(commit);
+    if (index < 0) continue;
+    if (index < releaseIndex) {
       releaseIndex = index;
       version = match[1];
-    } else if (index === releaseIndex && !(index === baselineIndex && match[1] === baselineVersion)) {
-      throw new Error(`Multiple image release baselines at ${commit}`);
+    } else if (index === releaseIndex) {
+      throw new Error(`Multiple image release versions at ${commit}`);
     }
   }
+  if (version === null) {
+    // Without a reserved version, the first release is 0.1.0 itself. Commit
+    // messages are not checked: the version needs no bump from them, and
+    // history at or before the first tag is never scanned again afterwards.
+    return '0.1.0';
+  }
   let bump = null;
-  for (const { type } of imageCommits(relevantHistory.slice(0, releaseIndex))) {
+  for (const { type } of imageCommits(history.slice(0, releaseIndex))) {
     if (type === 'breaking' || (type === 'minor' && bump !== 'breaking') || !bump) bump = type;
   }
   return bump ? nextVersion(version, bump) : version;
@@ -114,12 +118,10 @@ export function releaseNotes(version, releasedTags) {
   stableVersion(version);
   const tag = `image-v${version}`;
   const history = git('rev-list', '--first-parent', `${tag}^{commit}`).split('\n');
-  const baselineIndex = history.indexOf(baseline);
-  if (baselineIndex < 0) throw new Error('Image version baseline is not in first-parent history');
   // Earlier reserved versions in this release's history, nearest first.
   const earlier = git('tag', '--list', 'image-v*').split('\n').filter((name) => name && name !== tag)
     .map((name) => ({ name, index: history.indexOf(git('rev-parse', `${name}^{commit}`)) }))
-    .filter(({ index }) => index > 0 && index <= baselineIndex)
+    .filter(({ index }) => index > 0)
     .sort((a, b) => a.index - b.index);
   // Before the first GitHub release exists, start from the oldest reserved version.
   const previous = earlier.find(({ name }) => releasedTags.includes(name)) ?? earlier.at(-1);
