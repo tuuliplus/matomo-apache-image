@@ -56,5 +56,27 @@ sed "s|@MATOMO_ARCHIVE_SCHEDULE@|$schedule|" \
     > /etc/cron.d/matomo-archive
 chmod 0644 /etc/cron.d/matomo-archive
 
-# Keep cron in the foreground so the container runtime can supervise it.
-exec cron -f
+# Run cron under this script so the container can be stopped. As the container's first
+# process, cron would ignore stop signals and every stop, update or scale-down would
+# wait for the runtime's timeout before the container is killed.
+cron -f &
+cron_pid=$!
+
+stop() {
+    # Start no new archive runs.
+    kill -TERM "$cron_pid" 2>/dev/null || true
+    # Let a running archive finish so its reports are complete instead of being held
+    # back until Matomo's failure recovery timeout; the runtime's stop timeout still
+    # limits how long this can take.
+    while grep -qx php /proc/[0-9]*/comm 2>/dev/null; do
+        sleep 1
+    done
+    exit 0
+}
+
+# Stop on SIGTERM and on Ctrl-C. The image's own stop signal is Apache's SIGWINCH,
+# which terminals also send whenever their window is resized, so archiver deployments
+# set SIGTERM as their stop signal instead.
+trap stop TERM INT
+# Stop the container with cron's exit status if cron itself fails.
+wait "$cron_pid"

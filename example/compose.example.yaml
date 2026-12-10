@@ -48,6 +48,9 @@ services:
       MATOMO_ARCHIVE_SCHEDULE: ${MATOMO_ARCHIVE_SCHEDULE:?Set MATOMO_ARCHIVE_SCHEDULE in .env}
     # Run the configured cron schedule in the foreground for container supervision.
     command: ["/usr/local/bin/matomo-cron"]
+    # Stop with SIGTERM: the image's default stop signal is meant for Apache and the
+    # archiver ignores it, so stopping would wait for the timeout and kill a running archive.
+    stop_signal: SIGTERM
     # Initialize the shared state through the web service before starting cron.
     depends_on:
       - matomo
