@@ -67,7 +67,7 @@ Copy the example to your own ignored deployment file:
 cp compose.example.yaml compose.yaml
 ```
 
-It selects `matomo-6.0.0-image-0.1.1`; you can update `x-matomo-image` to any
+It selects `matomo-6.0.0-image-0.1.0`; you can update `x-matomo-image` to any
 available newer tag of your choice. Then start the services:
 
 ```sh
@@ -109,11 +109,11 @@ Update that version deliberately when applying database updates.
 ## Image Tags
 
 Each published tag names both the Matomo release and this image's version. For
-example, a release with Matomo `6.0.0` and image `0.1.1` has these tags:
+example, a release with Matomo `6.0.0` and image `0.1.0` has these tags:
 
 | Tag | Tracks |
 | --- | --- |
-| `matomo-6.0.0-image-0.1.1` | This exact combined release; not moved by the workflow |
+| `matomo-6.0.0-image-0.1.0` | This exact combined release; not moved by the workflow |
 | `matomo-6.0-image-0.1` | Matomo `6.0.x` and image `0.1.x` |
 | `matomo-6-image-0.1` | Matomo `6.x.x` and image `0.1.x` |
 
@@ -151,7 +151,7 @@ The image's default configuration disables Matomo's web-UI code updater
 (`enable_auto_update = 0` in
 [`image/common.config.ini.php`](./image/common.config.ini.php)). Update Matomo
 by replacing the image. For routine deployments, specify a Matomo version tag,
-such as `ghcr.io/tuuliplus/matomo-image-apache:matomo-5.14.3-image-0.1.1`,
+such as `ghcr.io/tuuliplus/matomo-image-apache:matomo-5.14.3-image-0.1.0`,
 choosing a combination that has been published. Exact combined release tags
 are not moved by the publishing workflow; convenience tags such as
 `matomo-5-image-0.1` can move. See
@@ -232,7 +232,7 @@ containers from the upstream JavaScript shipped in each release.
 
 **Optional digest pinning:** Exact release tags are not moved by the workflow.
 For content-based verification even if a registry tag is changed, run
-`docker buildx imagetools inspect ghcr.io/tuuliplus/matomo-image-apache:matomo-5.14.3-image-0.1.1`.
+`docker buildx imagetools inspect ghcr.io/tuuliplus/matomo-image-apache:matomo-5.14.3-image-0.1.0`.
 Use its reported digest in Compose instead of the tag, for example
 `ghcr.io/tuuliplus/matomo-image-apache@sha256:<digest-from-inspect>`. Replace
 the placeholder with the full digest. A digest identifies the image content
@@ -424,7 +424,7 @@ updated. To enable a module, build a small image on top of this one and run
 `a2enmod` at build time:
 
 ```dockerfile
-FROM ghcr.io/tuuliplus/matomo-image-apache:matomo-6.0.0-image-0.1.1
+FROM ghcr.io/tuuliplus/matomo-image-apache:matomo-6.0.0-image-0.1.0
 RUN a2enmod rewrite
 ```
 
