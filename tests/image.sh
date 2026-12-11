@@ -38,7 +38,7 @@ write_compose() {
     MATOMO_TEST_APACHE_CONF_DIR="$temporary/apache-conf" \
     MATOMO_TEST_PHP_CONF_DIR="$temporary/php-conf" \
     awk '
-        /^  (matomo|archiver):$/ {
+        /^  (matomo|archiver|queue-worker):$/ {
             service = $1
             sub(/:$/, "", service)
             print
@@ -59,12 +59,12 @@ write_compose() {
             port_found = 1
             next
         }
-        (service == "matomo" || service == "archiver") && /^      - \.\/config:\/etc\/matomo:ro,z$/ {
+        (service == "matomo" || service == "archiver" || service == "queue-worker") && /^      - \.\/config:\/etc\/matomo:ro,z$/ {
             print "      - " ENVIRON["MATOMO_TEST_CONFIG_DIR"] ":/etc/matomo:ro,z"
             config_found++
             next
         }
-        (service == "matomo" || service == "archiver") && /^      - \.\/plugins:\/opt\/matomo\/plugins:ro,z$/ {
+        (service == "matomo" || service == "archiver" || service == "queue-worker") && /^      - \.\/plugins:\/opt\/matomo\/plugins:ro,z$/ {
             print "      - " ENVIRON["MATOMO_TEST_PLUGIN_DIR"] ":/opt/matomo/plugins:ro,z"
             plugins_found++
             next
@@ -81,7 +81,7 @@ write_compose() {
         }
         { print }
         END {
-            if (image_found != 1 || !port_found || config_found != 2 || plugins_found != 2 || !apache_found || !php_conf_found) {
+            if (image_found != 1 || !port_found || config_found != 3 || plugins_found != 3 || !apache_found || !php_conf_found) {
                 exit 1
             }
         }
@@ -107,7 +107,7 @@ cleanup() {
         compose logs archiver >&2 || true
         compose logs database >&2 || true
     fi
-    compose down --volumes --remove-orphans >/dev/null 2>&1 || true
+    compose --profile queued-tracking down --volumes --remove-orphans >/dev/null 2>&1 || true
     "$runtime" image rm "$upgrade" >/dev/null 2>&1 || true
     rm -rf "$temporary"
     exit "$status"
@@ -292,6 +292,16 @@ if MATOMO_ARCHIVE_SCHEDULE="99 * * * *" \
 fi
 grep -q 'MATOMO_ARCHIVE_SCHEDULE must be a valid five-field numeric cron schedule' \
     "$temporary/invalid-schedule.log"
+COMPOSE_PROFILES=queued-tracking compose config --services > "$temporary/queued-services"
+grep -qx redis "$temporary/queued-services"
+grep -qx queue-worker "$temporary/queued-services"
+compose --profile queued-tracking up -d redis
+attempt=0
+until matomo_exec_www_data php -r '$redis = new Redis(); exit($redis->connect("redis") && $redis->ping() ? 0 : 1);' 2>/dev/null; do
+    attempt=$((attempt + 1))
+    [ "$attempt" -lt 30 ] || { echo >&2 "Matomo could not reach the example Redis service"; exit 1; }
+    sleep 1
+done
 if ! matomo_exec_www_data php console diagnostics:run \
     --matomo-domain=http://127.0.0.1 \
     > "$temporary/status-report" 2>&1; then
