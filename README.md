@@ -25,6 +25,7 @@ upstream tag exists, so a new Matomo release may not be available immediately.
 - [Scheduled Archiving](#scheduled-archiving)
 - [Configuration and Storage](#configuration-and-storage)
   - [Podman](#podman)
+  - [Load-Balanced Deployments](#load-balanced-deployments)
   - [Custom Apache Configuration](#custom-apache-configuration)
   - [Custom PHP Configuration](#custom-php-configuration)
   - [Custom Plugins](#custom-plugins)
@@ -201,8 +202,8 @@ docker compose stop matomo archiver
 docker compose run --rm --no-deps matomo console core:update --yes
 ```
 
-6. Start Matomo with the new image, regenerate the tracker, and check the
-   service:
+6. Start Matomo with the new image, regenerate the tracker once, and check
+   the service:
 
 ```sh
 docker compose up -d --force-recreate matomo
@@ -222,13 +223,16 @@ example's published port 80 accepts requests as soon as Matomo starts. No
 separate traffic block is needed while Matomo is stopped. If the migration
 fails, leave Matomo and archiving stopped and follow Matomo's recovery guidance.
 
-The two generated tracker files, `matomo.js` and `piwik.js`, are writable by
-Matomo so plugin tracker extensions work. They start from the new release's
-baseline when the container is recreated; run the regeneration command even
-when recreating the same image. GeoIP downloads, custom logos and generated Tag
-Manager files survive recreation. Tag Manager retains its standard `/js/`
-public URLs; a dedicated storage directory and Apache alias separate generated
-containers from the upstream JavaScript shipped in each release.
+The two generated tracker files, `matomo.js` and `piwik.js`, are kept in the
+state volume so plugin tracker code survives recreation and every container
+serves the same copy. After an upgrade they still contain the previous
+release's tracker until Matomo regenerates them: `core:update` does this when
+it applies updates and the archiver's hourly scheduled task does it otherwise.
+Run the regeneration command above so the new release's tracker is served
+straight away. GeoIP downloads, custom logos and generated Tag Manager files
+also survive recreation. Tag Manager retains its standard `/js/` public URLs; a
+dedicated storage directory and Apache alias separate generated containers from
+the upstream JavaScript shipped in each release.
 
 **Optional digest pinning:** Exact release tags are not moved by the workflow.
 For content-based verification even if a registry tag is changed, run
@@ -266,7 +270,7 @@ Only application **state**, not application code, is persistent:
 
 | Container path | Purpose | Mount |
 | --- | --- | --- |
-| `/var/lib/matomo` | Installation config, GeoIP databases, published Tag Manager containers, custom logos | Writable named volume |
+| `/var/lib/matomo` | Installation config, generated tracker JavaScript, GeoIP databases, published Tag Manager containers, custom logos | Writable named volume |
 | `/etc/matomo` | Operator-supplied `common.config.ini.php` | Read-only host directory |
 | `/opt/matomo/plugins` | Custom plugin directories | Read-only host directory |
 | `/etc/apache2/custom-conf` | Optional additional Apache configuration | Read-only host directory |
@@ -326,10 +330,13 @@ only a host file's contents change. An empty `/etc/matomo` directory
 (no `common.config.ini.php` file) is supported and falls back to upstream defaults.
 Invalid common INI and conflicting custom plugins fail startup explicitly.
 
-The entrypoint initializes and owns **only** `/var/lib/matomo` as `www-data`
-(UID/GID 33). It does not change ownership of the read-only host mounts. Keep
-those readable/traversable by the web-server user. Treat state configuration as
-trusted and secret: it contains database credentials and Matomo's salts.
+The entrypoint initializes **only** `/var/lib/matomo` for `www-data` (UID/GID
+33). It creates missing items as that user and changes the owner only of items
+that another user owns, such as files copied in as root; an existing volume
+with the right owner is left unchanged. It does not change ownership of the
+read-only host mounts. Keep those readable/traversable by the web-server user.
+Treat state configuration as trusted and secret: it contains database
+credentials and Matomo's salts.
 
 Matomo console commands started as root switch to `www-data` before Matomo
 loads, including when using `docker compose exec`. Both `console` and
@@ -349,6 +356,66 @@ configuration directories, which are mounted only by `matomo`. These options
 relabel host paths, so use them only with dedicated deployment directories,
 not broad host directories. Named volumes avoid manual UID mapping for writable
 state.
+
+### Load-Balanced Deployments
+
+The same image can run several Matomo web containers behind a load balancer,
+as described in Matomo's
+[load-balancing FAQ](https://matomo.org/faq/new-to-piwik/faq_134/), without
+extra image settings. This section lists what the deployment must provide; the
+Compose example runs one web container and is not a load-balanced setup.
+
+- **Shared state.** Mount one `/var/lib/matomo` volume into every web container
+  and the archiver, on storage several hosts can write at the same time, such as
+  NFS, CephFS or a Kubernetes `ReadWriteMany` volume. It holds the installation
+  config, the generated tracker, Tag Manager containers, GeoIP databases and
+  logos, so a change made through one container is used by all of them. Give
+  every container the same database, `/etc/matomo` settings, plugins and image
+  tag. Each container keeps its own `tmp` folder. Where the storage blocks
+  ownership changes by root, such as NFS with root squashing, make the volume
+  owned by UID and GID 33 before the first start.
+- **One archiver.** Run exactly one archiver for the whole installation, not one
+  beside each web container. Every archiver works through the same database on
+  the same schedule, so extra copies add database load without producing
+  reports sooner. Matomo's scheduled tasks, including the hourly tracker
+  regeneration, also run in the archiver. The image does not enforce this.
+- **No `multi_server_environment`.** Leave it at its default of `0`. Matomo's
+  own `config/global.ini.php` says the flag is not needed when the config is on
+  shared storage, as it is here. Enabling it would only return HTTP 200 instead
+  of 503 during maintenance, disable the web-based code and plugin installer
+  (already disabled in this image) and stop Matomo using `LOAD DATA INFILE` for
+  bulk inserts.
+- **Trusted hosts and proxy headers.** Set these in `common.config.ini.php` so
+  every container uses the same values. Matomo should see the visitor's address
+  and the public host name and scheme rather than the load balancer's. For a
+  load balancer that ends TLS and sets the standard forwarding headers:
+
+  ```ini
+  [General]
+  trusted_hosts[] = "analytics.example.com"
+  proxy_client_headers[] = HTTP_X_FORWARDED_FOR
+  proxy_scheme_headers[] = HTTP_X_FORWARDED_PROTO
+  ```
+
+  Only list headers your load balancer sets, and keep the containers reachable
+  only through it; otherwise visitors can send these headers themselves and fake
+  their address. If the load balancer replaces the `Host` header, also see
+  `proxy_host_headers[]` in Matomo's `config/global.ini.php`, which describes
+  related settings such as `proxy_ips[]` and `assume_secure_protocol` too.
+- **Tracker settings can lag for up to 5 minutes.** Each container caches the
+  site and tracking settings it needs to record visits in its own `tmp` folder
+  for `tracker_cache_file_ttl = 300` seconds. Matomo clears only the cache of
+  the container that saved a change, so others can record visits with the
+  previous settings, such as excluded IP addresses, for up to 5 minutes.
+- **Tracker files.** `matomo.js` and `piwik.js` are generated into the shared
+  state, so a regeneration in any container, by plugin activation,
+  `custom-matomo-js:update`, `core:update` or the archiver's hourly task, is
+  served by all of them, including containers started later. After an image
+  upgrade the shared copy keeps the previous release's tracker until it is
+  regenerated; see [Updating Matomo](#updating-matomo).
+- **Upgrades.** Stop every web container and the archiver, then run the
+  database migration once, as described in
+  [Updating Matomo](#updating-matomo).
 
 ## Custom Apache Configuration
 
@@ -497,8 +564,10 @@ docker compose exec matomo console custom-matomo-js:update
 ```
 
 The second command regenerates `matomo.js` to include plugin tracker JavaScript;
-it is not a configuration reload. Use it when plugin tracker code needs
-regenerating, such as after changing a plugin's `tracker.js`.
+it is not a configuration reload. The tracker is stored in the state volume, so
+running it in one container updates the tracker every container serves. Use it
+when plugin tracker code needs regenerating, such as after changing a plugin's
+`tracker.js`.
 
 Keep plugin releases pinned on the host. Recreate the service and run
 `core:update --yes` after replacing an activated plugin. Run
@@ -571,7 +640,12 @@ unchanged. It checks:
 - A Matomo status report with no errors.
 - Atomic directory-mounted configuration replacement.
 - HTTP denies and allowed assets.
-- Persistent generated files.
+- Persistent generated files, including the regenerated tracker.
+- Two web containers sharing one state volume and database: starting at the
+  same moment on a new and on an installed volume, serving the tracker
+  regenerated in either one, and reading settings saved by the other.
+- Startup that changes only wrongly owned state and succeeds without the right
+  to change file ownership when nothing needs it.
 - Recreation with a derivative image containing a new default and
   directory-mounted Apache settings, including an atomic file replacement.
 - Startup failures for invalid Apache and INI configuration and plugin
