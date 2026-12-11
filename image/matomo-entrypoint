@@ -4,24 +4,49 @@ set -eu
 
 # Preparing folders and changing their owner requires root; later starts can use another user.
 if [ "$(id -u)" = 0 ]; then
-    # Create missing folders without replacing settings or files saved by earlier containers.
-    for directory in config geoip tagmanager misc/user; do
-        mkdir -p "/var/lib/matomo/$directory"
-    done
-    # Keep Matomo's expected placeholder present in new and existing state volumes.
-    if [ ! -e /var/lib/matomo/misc/user/index.html ]; then
-        cp /usr/local/share/matomo/misc-user-index.html /var/lib/matomo/misc/user/index.html
-    fi
     # Let Matomo update saved data without changing permissions on your mounted settings or plugins.
-    chown -R www-data:www-data /var/lib/matomo
-    # Link to common settings instead of copying them so edits in the mounted folder stay visible.
-    ln -sfn /etc/matomo/common.config.ini.php /var/lib/matomo/config/common.config.ini.php
-    # Let Matomo load the storage settings supplied by this image.
-    ln -sfn /usr/local/share/matomo/config.php /var/lib/matomo/config/config.php
+    # Change only items owned by someone else, such as a new volume or files copied in as root.
+    # Changing every file on each start is slow on network storage, and fails even when nothing
+    # needs changing where the storage blocks ownership changes, such as NFS with root squashing.
+    find /var/lib/matomo \( ! -user www-data -o ! -group www-data \) \
+        -exec chown -h www-data:www-data {} +
+    # Create the rest as the web-server user so new files never need their owner changed.
+    # This also keeps the step working where storage treats the container's root user as a stranger.
+    runuser -u www-data -- sh -eu -c '
+        # Create missing folders without replacing settings or files saved by earlier containers.
+        for directory in config geoip tagmanager misc/user tracker; do
+            mkdir -p "/var/lib/matomo/$directory"
+        done
+        # Copy a missing file under a temporary name, then rename it into place.
+        # Another container starting at the same moment then sees either no file or the whole file.
+        copy_if_missing() {
+            [ ! -e "$2" ] || return 0
+            temporary="$(mktemp "$2.XXXXXX")"
+            cp "$1" "$temporary"
+            chmod 644 "$temporary"
+            mv -f "$temporary" "$2"
+        }
+        # Keep the placeholder Matomo expects present in new and existing state volumes.
+        copy_if_missing /usr/local/share/matomo/misc-user-index.html /var/lib/matomo/misc/user/index.html
+        # Start a new installation from the release tracker; Matomo adds plugin tracker code later.
+        # Keeping one copy for all containers lets a regeneration in any of them reach every container.
+        copy_if_missing /usr/local/share/matomo/matomo.js /var/lib/matomo/tracker/matomo.js
+        copy_if_missing /usr/local/share/matomo/piwik.js /var/lib/matomo/tracker/piwik.js
+        # Replace a link only when it points elsewhere, so normal restarts write nothing.
+        # GNU ln replaces an existing link by renaming a new one over it, so it is never missing.
+        link() {
+            [ "$(readlink "$2")" = "$1" ] || ln -sfn "$1" "$2"
+        }
+        # Link to common settings instead of copying them so edits in the mounted folder stay visible.
+        link /etc/matomo/common.config.ini.php /var/lib/matomo/config/common.config.ini.php
+        # Let Matomo load the storage settings supplied by this image.
+        link /usr/local/share/matomo/config.php /var/lib/matomo/config/config.php
+    '
 fi
 
 # Stop early if folder setup is missing instead of letting Matomo start with incomplete settings.
-if [ ! -d /var/lib/matomo/config ] || [ ! -L /var/lib/matomo/config/config.php ]; then
+if [ ! -d /var/lib/matomo/config ] || [ ! -L /var/lib/matomo/config/config.php ] \
+    || [ ! -f /var/lib/matomo/tracker/matomo.js ] || [ ! -f /var/lib/matomo/tracker/piwik.js ]; then
     echo >&2 "Matomo state is not initialized. Start the container with the default user first."
     exit 1
 fi

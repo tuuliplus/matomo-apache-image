@@ -166,8 +166,12 @@ RUN set -eux; \
     chmod -R go-w /var/www/html; \
     # Let Matomo write caches and temporary files without making the rest of the application writable.
     chown -R www-data:www-data /var/www/html/tmp; \
-    # Let plugins add tracking features by regenerating these two JavaScript tracker files.
-    chown www-data:www-data /var/www/html/matomo.js /var/www/html/piwik.js; \
+    # Keep the release's tracker files as the starting copy for new state volumes.
+    mv /var/www/html/matomo.js /var/www/html/piwik.js /usr/local/share/matomo/; \
+    # Let plugins add tracking features by regenerating the tracker in saved data.
+    # One shared copy lets a regeneration in any container reach every container using that data.
+    ln -s /var/lib/matomo/tracker/matomo.js /var/www/html/matomo.js; \
+    ln -s /var/lib/matomo/tracker/piwik.js /var/www/html/piwik.js; \
     # Keep saved data and custom plugins in separate locations so neither hides application code.
     mkdir -p /var/lib/matomo /opt/matomo/plugins; \
     # Provide an empty directory for optional host-mounted Apache configuration.
@@ -190,7 +194,7 @@ RUN set -eux; \
 # Give Apache 30 seconds to start and limit each check to 5 seconds so a stuck request ends quickly.
 # Check the web server without needing a finished installation, so new containers can be healthy.
 HEALTHCHECK --timeout=5s --start-period=30s \
-    # Request a bundled tracker file to detect web-server errors without depending on the database.
+    # Request the tracker file to detect web-server errors without depending on the database.
     CMD curl --fail --silent --show-error http://127.0.0.1/matomo.js -o /dev/null || exit 1
 
 # Prepare saved-data folders and check mounted settings before starting the web server.

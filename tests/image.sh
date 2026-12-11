@@ -142,16 +142,52 @@ packet_size="$(compose exec -T database sh -c \
     exit 1
 }
 
+replica_url() {
+    echo "http://127.0.0.1:$(compose port --index "$1" matomo 80 | head -n 1 | sed 's/.*://')"
+}
+
+wait_for_apache() {
+    attempt=0
+    until curl -fsS "$1/matomo.js" -o /dev/null; do
+        attempt=$((attempt + 1))
+        [ "$attempt" -lt 30 ] || { echo >&2 "Apache did not become ready at $1"; exit 1; }
+        sleep 1
+    done
+}
+
+# Start the given number of web containers at once; later checks use the first one.
 start() {
     write_compose "$1"
-    compose up -d --force-recreate matomo >/dev/null
-    port="$(compose port matomo 80 | head -n 1 | sed 's/.*://')"
-    url="http://127.0.0.1:$port"
-    attempt=0
-    until curl -fsS "$url/matomo.js" -o /dev/null; do
-        attempt=$((attempt + 1))
-        [ "$attempt" -lt 30 ] || { echo >&2 "Apache did not become ready"; exit 1; }
-        sleep 1
+    replicas="${2:-1}"
+    compose up -d --force-recreate --scale "matomo=$replicas" matomo >/dev/null
+    replica=1
+    while [ "$replica" -le "$replicas" ]; do
+        wait_for_apache "$(replica_url "$replica")"
+        replica=$((replica + 1))
+    done
+    url="$(replica_url 1)"
+}
+
+# Add or remove web containers without restarting the first one.
+scale() {
+    compose up -d --no-recreate --scale "matomo=$1" matomo >/dev/null
+    wait_for_apache "$(replica_url "$1")"
+}
+
+replica_exec() {
+    replica="$1"
+    shift
+    compose exec -T --index "$replica" "$@"
+}
+
+expect_regenerated_tracker() {
+    for replica in 1 2; do
+        for tracker in matomo.js piwik.js; do
+            if ! curl -fsS "$(replica_url "$replica")/$tracker" | grep -q matomoImageTestTracker; then
+                echo >&2 "Web container $replica does not serve the regenerated $tracker"
+                exit 1
+            fi
+        done
     done
 }
 
@@ -198,7 +234,39 @@ access_policy() {
     http_status /bootstrap.php 200
 }
 
-start "$image"
+# Two web containers prepare the same new state volume at the same moment.
+start "$image" 2
+cat > "$temporary/expected-state" <<'EOF'
+/var/lib/matomo 33:33
+/var/lib/matomo/config 33:33
+/var/lib/matomo/config/common.config.ini.php 33:33
+/var/lib/matomo/config/config.php 33:33
+/var/lib/matomo/geoip 33:33
+/var/lib/matomo/misc 33:33
+/var/lib/matomo/misc/user 33:33
+/var/lib/matomo/misc/user/index.html 33:33
+/var/lib/matomo/tagmanager 33:33
+/var/lib/matomo/tracker 33:33
+/var/lib/matomo/tracker/matomo.js 33:33
+/var/lib/matomo/tracker/piwik.js 33:33
+EOF
+for replica in 1 2; do
+    # Leftover temporary files or root-owned items would show a startup race.
+    replica_exec "$replica" matomo find /var/lib/matomo -printf '%p %U:%G\n' \
+        | sort > "$temporary/state"
+    if ! cmp -s "$temporary/expected-state" "$temporary/state"; then
+        diff "$temporary/expected-state" "$temporary/state" >&2 || true
+        echo >&2 "Concurrent startup left unexpected state in web container $replica"
+        exit 1
+    fi
+    # Before installation, every container serves the release tracker.
+    for tracker in matomo.js piwik.js; do
+        curl -fsS "$(replica_url "$replica")/$tracker" -o "$temporary/served-$tracker"
+        replica_exec "$replica" matomo cat "/usr/local/share/matomo/$tracker" > "$temporary/release-$tracker"
+        cmp "$temporary/release-$tracker" "$temporary/served-$tracker"
+    done
+done
+scale 1
 matomo_exec php -r 'exit(ini_get("memory_limit") === "512M" ? 0 : 1);'
 matomo_exec cmp /usr/local/share/matomo/misc-user-index.html \
     /var/lib/matomo/misc/user/index.html
@@ -234,7 +302,20 @@ fi
 probe en first
 matomo_exec_www_data php /tmp/image-install-test.php
 matomo_exec_www_data php console core:update --yes
+# A second web container joins the installed setup through the shared volume and database.
+scale 2
 matomo_exec_www_data php console plugin:activate ImageTest
+matomo_exec_www_data php console custom-matomo-js:update
+# Regenerating the tracker in one container must reach a container that is already running.
+expect_regenerated_tracker
+# A setting saved through one container must be read by the other.
+matomo_exec_www_data php console config:set 'ImageTest.shared="from-first-container"'
+shared_value="$(replica_exec 2 --user www-data matomo php console config:get ImageTest.shared --format=json | tr -d '\r')"
+[ "$shared_value" = '"from-first-container"' ] || {
+    echo >&2 "Second web container read '$shared_value' instead of the saved setting"
+    exit 1
+}
+scale 1
 matomo_exec php console image-test:identity /var/lib/matomo/php-console-identity
 matomo_exec console image-test:identity "/var/lib/matomo/path console identity"
 compose run --rm --no-deps matomo console image-test:identity /var/lib/matomo/run-console-identity
@@ -335,6 +416,8 @@ matomo_exec_www_data sh -c '
 compose cp "$root/tests/fixtures/ImageTest/asset.js" matomo:/var/lib/matomo/misc/user/asset.js
 compose cp "$root/tests/fixtures/ImageTest/private.php" matomo:/var/lib/matomo/misc/user/private.php
 compose cp "$root/tests/fixtures/ImageTest/private.php" matomo:/var/lib/matomo/tagmanager/private.php
+# Files copied in from outside keep another owner until the next start corrects it.
+[ "$(matomo_exec stat -c %u:%g /var/lib/matomo/misc/user/asset.js)" != 33:33 ]
 cache_control /js/container_image_test.js 'max-age=60, must-revalidate'
 cache_control /js/container_image_test.json 'max-age=60, must-revalidate'
 http_status /tagmanager/container_image_test.js 403
@@ -351,6 +434,18 @@ printf 'Header set X-Image-Test "custom-config"\n' > "$temporary/apache-conf/cus
 printf 'Header set X-Image-Second "second-config"\n' > "$temporary/apache-conf/second.conf"
 printf 'InvalidApacheDirective on\n' > "$temporary/apache-conf/ignored.txt"
 start "$upgrade"
+# Startup gives only wrongly owned items to the web-server user.
+if [ -n "$(matomo_exec find /var/lib/matomo \( ! -user www-data -o ! -group www-data \) -print)" ]; then
+    echo >&2 "Startup left state items owned by another user"
+    exit 1
+fi
+# Startup must not change ownership when nothing needs it, as on storage that blocks such changes.
+compose run --rm --no-deps --cap-drop CHOWN matomo true
+# A replaced container keeps serving the tracker regenerated before the replacement.
+if ! curl -fsS "$url/matomo.js" | grep -q matomoImageTestTracker; then
+    echo >&2 "A replaced web container does not serve the regenerated tracker"
+    exit 1
+fi
 access_policy
 if ! tr -d '\r' < "$temporary/headers" | grep -qix 'X-Image-Test: custom-config'; then
     echo >&2 "Custom Apache configuration was not applied"
@@ -386,6 +481,10 @@ until curl -fsS -D "$temporary/headers" -o /dev/null "$url/matomo.js" \
     [ "$attempt" -lt 30 ] || { echo >&2 "Apache did not load the replacement configuration"; exit 1; }
     sleep 1
 done
+
+# Two replaced web containers start at the same moment on the installed shared volume.
+start "$upgrade" 2
+expect_regenerated_tracker
 
 compose rm -sf matomo >/dev/null
 write_compose "$image"
