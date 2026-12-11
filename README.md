@@ -23,6 +23,7 @@ upstream tag exists, so a new Matomo release may not be available immediately.
 - [Image Tags](#image-tags)
 - [Updating Matomo](#updating-matomo)
 - [Scheduled Archiving](#scheduled-archiving)
+- [Queued Tracking](#queued-tracking)
 - [Configuration and Storage](#configuration-and-storage)
   - [Podman](#podman)
   - [Custom Apache Configuration](#custom-apache-configuration)
@@ -188,6 +189,11 @@ docker compose pull matomo archiver
 docker compose stop matomo archiver
 ```
 
+   If you enabled the [queued tracking](#queued-tracking) profile, add
+   `queue-worker` to the `pull`, `stop` and archiver restart commands in these
+   steps so it uses the new image and does not write to the database during
+   the migration. Queued requests stay in Redis until it starts again.
+
 4. Back up the database and this image's `/var/lib/matomo` state volume while
    Matomo is stopped. Store backups separately and protect them because they
    contain sensitive data.
@@ -259,6 +265,68 @@ docker compose exec matomo console core:archive --url=https://analytics.example.
 ```
 
 Ensure the scheduled command succeeds before relying on archived reports.
+
+## Queued Tracking
+
+Matomo's [QueuedTracking plugin](https://plugins.matomo.org/QueuedTracking)
+stores tracking requests in Redis and writes them to the database in batches, so
+tracking stays fast during traffic peaks. See Matomo's
+[Redis tracking FAQ](https://matomo.org/faq/how-to/faq_19738/) for when it helps.
+The image includes the `phpredis` extension the plugin needs for a single Redis
+server, and the Compose example has two optional services for it:
+
+- `redis` holds the queue. Matomo reaches it at the service name `redis`; it is
+  not published outside the Compose network.
+- `queue-worker` runs `console queuedtracking:process` continuously as
+  `www-data`, writing queued requests to the database.
+
+The example `config/common.config.ini.php` points the plugin at `redis` and turns
+off processing during tracking requests, leaving that work to `queue-worker` so
+visitors' tracking requests return without waiting for database writes. Settings
+in that file are fixed and hidden on the plugin's settings page; its other
+settings remain editable there.
+
+To use it:
+
+1. Download the QueuedTracking release compatible with your Matomo version from
+   the plugin page and extract it so `plugins/QueuedTracking/plugin.json`
+   exists.
+2. Uncomment `COMPOSE_PROFILES=queued-tracking` in `.env`, then recreate the
+   services so Matomo loads the plugin and the optional services start:
+
+```sh
+docker compose up -d --force-recreate
+```
+
+3. Activate the plugin and check the Redis connection:
+
+```sh
+docker compose exec matomo console plugin:activate QueuedTracking
+docker compose exec --user www-data matomo console queuedtracking:test
+```
+
+4. Enable **Queue enabled** under **Administration → System → General
+   settings → QueuedTracking**. Matomo checks the Redis connection before saving.
+
+Then check the queue with:
+
+```sh
+docker compose exec --user www-data matomo console queuedtracking:monitor
+docker compose logs queue-worker
+```
+
+The worker only logs errors. Until the plugin is installed and activated, it
+fails and is restarted, so enable the profile only together with the plugin.
+
+Without `queue-worker`, queued requests are not recorded in reports: keep it
+running whenever the queue is enabled. Before removing the plugin or the
+optional services, disable the queue and wait until `queuedtracking:monitor`
+shows empty queues. Redis keeps the queue in memory and saves it to the `redis`
+volume using its default periodic snapshots, so a Redis crash can lose requests
+queued since the last snapshot. Add `--appendonly yes` as the `redis` service's
+command if you need Redis to save every write. For more throughput, increase
+**Number of queue workers** in the plugin settings and run the same number of
+workers with `docker compose up -d --scale queue-worker=2`.
 
 ## Configuration and Storage
 
@@ -621,9 +689,10 @@ future release builds run the same acceptance tests.
   including timestamp validation for host-mounted plugins, rather than redundant
   overrides that could drift from upstream.
 - Only common PHP extensions (`bcmath`, GD, `mbstring`, `mysqli`, `pdo_mysql`,
-  ZIP) are added. JSON and OPcache are supplied by PHP. Optional LDAP, Redis,
-  APCu and a compiled GeoIP extension are not installed without a demonstrated
-  need; Matomo's default file cache and pure-PHP GeoIP reader remain available.
+  ZIP) and `phpredis` for the QueuedTracking plugin are added, with `phpredis`
+  pinned to an explicit release. JSON and OPcache are supplied by PHP. Optional
+  LDAP, APCu and a compiled GeoIP extension are not installed without a
+  demonstrated need; Matomo's default file cache and pure-PHP GeoIP reader remain available.
 - Matomo's release archive is verified with its pinned signing-key fingerprint
   `F529A27008477483777FC23D63BB30D0E5D2C749`. Downloads and signature failures
   stop the build. GnuPG stays in a separate build stage; added extension build libraries

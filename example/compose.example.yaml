@@ -63,6 +63,46 @@ services:
     # Keep scheduled archiving active after a crash or reboot.
     restart: unless-stopped
 
+  # Optional: write tracking requests queued by the QueuedTracking plugin to the database.
+  queue-worker:
+    # Start only when the queued-tracking profile is enabled, because the plugin is installed separately.
+    profiles: [queued-tracking]
+    # Use the same image and persistent installation as the web service.
+    image: *matomo-image
+    # Run as the web-server user so files Matomo creates stay writable by the web service.
+    user: www-data
+    # Keep processing the queue; --cycle=0 loops forever and --quiet omits per-batch progress messages.
+    # Errors are still logged, and the restart policy starts a new worker if it stops.
+    command: ["console", "queuedtracking:process", "--cycle=0", "--quiet"]
+    # Initialize the shared state through the web service, and start Redis before reading the queue.
+    depends_on:
+      - matomo
+      - redis
+    # The image's HTTP healthcheck does not apply to this worker container.
+    healthcheck:
+      disable: true
+    volumes:
+      # Use the same installation state as the web service.
+      - matomo-state:/var/lib/matomo
+      # Apply the same common settings, including the queue settings, and custom plugins.
+      - ./config:/etc/matomo:ro,z
+      - ./plugins:/opt/matomo/plugins:ro,z
+    # Keep the queue processed after a crash or reboot.
+    restart: unless-stopped
+
+  # Optional: hold tracking requests queued by the QueuedTracking plugin until the worker writes them.
+  # Matomo reaches it at this service name, as set in config/common.config.ini.php.
+  redis:
+    # Start only when the queued-tracking profile is enabled.
+    profiles: [queued-tracking]
+    # Pin the Redis version so upgrades happen when you choose.
+    image: redis:8.12.2
+    # Keep Redis's periodic snapshots of queued requests when its container is replaced.
+    volumes:
+      - redis:/data
+    # Restart after a crash or reboot, unless you stopped the service yourself.
+    restart: unless-stopped
+
   # Use this name as the database server address in Matomo's installer.
   database:
     # Pin the database version so upgrades happen when you choose.
@@ -92,3 +132,5 @@ volumes:
   matomo-state:
   # Keep database storage available when its container is replaced.
   database:
+  # Keep queued tracking requests saved by Redis when its container is replaced.
+  redis:

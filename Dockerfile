@@ -74,6 +74,13 @@ RUN set -eux; \
     docker-php-ext-configure gd --with-freetype --with-jpeg; \
     # Add PHP features needed by Matomo and plugins; use available CPUs to shorten the build.
     docker-php-ext-install -j "$(nproc)" bcmath gd mbstring mysqli pdo_mysql zip; \
+    # Let the QueuedTracking plugin use a Redis queue; it requires phpredis for a single Redis server.
+    # Pin the release so extension upgrades are deliberate.
+    pecl install redis-6.3.0; \
+    # Load the extension compiled by PECL, which docker-php-ext-install does not do for PECL packages.
+    docker-php-ext-enable redis; \
+    # Discard PECL's download and build cache, which is not needed at runtime.
+    rm -rf /tmp/pear; \
     # Allow temporary build packages to be removed once the PHP features have been compiled.
     apt-mark auto '.*' > /dev/null; \
     # Keep the base image's packages and database tools when removing build-only packages.
@@ -101,7 +108,7 @@ RUN set -eux; \
     # Enable the header controls needed to stop browsers caching Tag Manager previews.
     a2enmod headers; \
     # Fail the build if a required PHP feature is missing after compilation and cleanup.
-    php -r 'foreach (["bcmath", "gd", "mbstring", "mysqli", "pdo_mysql", "zip", "json", "posix"] as $extension) { if (!extension_loaded($extension)) { throw new RuntimeException("Missing extension: " . $extension); } }'
+    php -r 'foreach (["bcmath", "gd", "mbstring", "mysqli", "pdo_mysql", "redis", "zip", "json", "posix"] as $extension) { if (!extension_loaded($extension)) { throw new RuntimeException("Missing extension: " . $extension); } }'
 
 # Keep Matomo's code in the image so replacing the image also replaces the application.
 COPY --from=matomo-source /release/ /var/www/html/
