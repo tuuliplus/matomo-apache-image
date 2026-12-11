@@ -265,7 +265,7 @@ grep -q 'Could not run the Matomo console as www-data' "$temporary/console-error
 matomo_exec_www_data php console config:set 'General.default_language="en"'
 probe en first active
 compose up -d archiver
-compose exec -T archiver sh -c 'test "$(cat /proc/1/comm)" = cron'
+compose exec -T archiver sh -c 'grep -qx cron /proc/[0-9]*/comm'
 compose exec -T archiver grep -Fqx \
     "$archive_schedule root /usr/sbin/runuser -u www-data -- /usr/local/bin/matomo-archive >> /proc/1/fd/1 2>&1" \
     /etc/cron.d/matomo-archive
@@ -292,6 +292,34 @@ if MATOMO_ARCHIVE_SCHEDULE="99 * * * *" \
 fi
 grep -q 'MATOMO_ARCHIVE_SCHEDULE must be a valid five-field numeric cron schedule' \
     "$temporary/invalid-schedule.log"
+# Stopping the archiver must let a running archive finish well within the timeout.
+# Archive workers pause briefly at startup so the run is still in progress when the stop arrives.
+compose exec -T archiver sh -c \
+    'echo "<?php touch(\"/tmp/archive-worker-started\"); sleep(3);" > /tmp/pause-archive-worker.php'
+compose exec -T -d archiver sh -c \
+    'runuser -u www-data -- /usr/local/bin/matomo-archive --force-idsites=1 \
+        "--php-cli-options=-d auto_prepend_file=/tmp/pause-archive-worker.php" \
+        > /tmp/stopped-archive.log 2>&1'
+compose exec -T archiver sh -c '
+    attempt=0
+    until [ -e /tmp/archive-worker-started ]; do
+        attempt=$((attempt + 1))
+        [ "$attempt" -lt 300 ] || { cat /tmp/stopped-archive.log >&2; exit 1; }
+        sleep 0.1
+    done
+'
+archiver_container="$(compose ps --quiet archiver)"
+stop_started="$(date +%s)"
+compose stop --timeout 30 archiver >/dev/null
+stop_seconds=$(($(date +%s) - stop_started))
+stop_exit="$("$runtime" inspect "$archiver_container" --format '{{.State.ExitCode}}')"
+"$runtime" cp "$archiver_container:/tmp/stopped-archive.log" "$temporary/stopped-archive.log"
+if [ "$stop_seconds" -ge 10 ] || [ "$stop_exit" -ne 0 ] \
+    || ! grep -q 'done: .*no error' "$temporary/stopped-archive.log"; then
+    cat "$temporary/stopped-archive.log" >&2
+    echo >&2 "Stopping the archiver took ${stop_seconds}s, exited with $stop_exit or did not let the archive finish"
+    exit 1
+fi
 if ! matomo_exec_www_data php console diagnostics:run \
     --matomo-domain=http://127.0.0.1 \
     > "$temporary/status-report" 2>&1; then

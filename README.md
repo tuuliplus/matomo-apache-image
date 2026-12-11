@@ -252,6 +252,15 @@ container's state, configuration and custom plugins. Schedules use the container
 timezone (UTC by default). Output and errors from each run appear in
 `docker compose logs archiver`; no output is expected before the first run.
 Cron opens the container log as root, then runs Matomo as `www-data`.
+Stopping the archiver starts no new runs and lets a running archive finish
+within the stop timeout (10 seconds by default in Compose; raise
+`stop_grace_period` to allow longer runs). An archive still running after that
+is killed, and Matomo retries its unfinished reports only after
+`archive_failure_recovery_timeout` (24 hours by default). The archiver ignores
+the image's default stop signal, which is meant for Apache, so the example
+service sets `stop_signal: SIGTERM`. Set the same in your own archiver
+deployments; in Kubernetes that is `lifecycle.stopSignal: SIGTERM`, which needs
+a cluster with the `ContainerStopSignals` feature enabled.
 For deployments without the example service, schedule the command separately:
 
 ```sh
